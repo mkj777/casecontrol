@@ -9,6 +9,7 @@ members = [
     "crates/cc-system",
     "crates/cc-config",
     "crates/cc-engine",
+    "crates/cc-demo",
     "apps/desktop/src-tauri",
 ]
 
@@ -30,6 +31,7 @@ cc-conflicts = { path = "crates/cc-conflicts" }
 cc-system = { path = "crates/cc-system" }
 cc-config = { path = "crates/cc-config" }
 cc-engine = { path = "crates/cc-engine" }
+cc-demo = { path = "crates/cc-demo" }
 
 # model / serialization
 serde = { version = "1", features = ["derive"] }

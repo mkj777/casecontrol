@@ -488,6 +488,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "cc-demo"
+version = "0.1.4"
+dependencies = [
+ "cc-config",
+ "cc-conflicts",
+ "cc-core",
+ "parking_lot",
+]
+
+[[package]]
 name = "cc-drivers"
 version = "0.1.4"
 dependencies = [
