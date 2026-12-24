@@ -10,6 +10,7 @@ members = [
     "crates/cc-config",
     "crates/cc-engine",
     "crates/cc-demo",
+    "crates/cc-ui",
     "apps/desktop/src-tauri",
 ]
 
@@ -32,6 +33,7 @@ cc-system = { path = "crates/cc-system" }
 cc-config = { path = "crates/cc-config" }
 cc-engine = { path = "crates/cc-engine" }
 cc-demo = { path = "crates/cc-demo" }
+cc-ui = { path = "crates/cc-ui" }
 
 # model / serialization
 serde = { version = "1", features = ["derive"] }
@@ -53,8 +55,12 @@ parking_lot = "0.12"
 # platform
 hidapi = { version = "2", default-features = false, features = ["windows-native"] }
 windows = "0.62"
+windows-core = "0.62"
 windows-sys = "0.61"
 directories = "6"
+# screen readers; does nothing until one asks for the window's content
+accesskit = "0.25"
+accesskit_windows = "0.35"
 
 # tauri
 tauri = { version = "2", features = ["tray-icon"] }
