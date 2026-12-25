@@ -51,7 +51,7 @@ parking_lot = "0.12"
 # platform
 hidapi = { version = "2", default-features = false, features = ["windows-native"] }
 windows = "0.62"
-windows-sys = "0.61"
+windows-sys = "0.101"
 directories = "6"
 
 # tauri
