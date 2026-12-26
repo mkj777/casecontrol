@@ -9,8 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use cc_config::Profile;
 use cc_core::{DeviceId, ModeState, Rgb};
 use cc_engine::{
-    ApplyReport, DetectFailure, DeviceStatus, DeviceView, EngineHandle, LightingView, ReleaseReport,
-    mask_hidden_zones,
+    ApplyReport, DetectFailure, DeviceView, EngineHandle, LightingView, ReleaseReport, mask_hidden_zones,
 };
 
 use crate::conflict_actions::{
@@ -239,11 +238,7 @@ pub fn set_device_hidden(state: &AppState, id: &DeviceId, hidden: bool) -> Resul
     tracing::info!(%id, hidden, "device visibility changed");
     if let Ok(engine) = state.engine() {
         engine.set_excluded(hidden_devices(&state.settings()));
-        if hidden
-            && engine
-                .device(id)
-                .is_some_and(|v| v.status == DeviceStatus::Active)
-        {
+        if hidden && engine.is_driven(id) {
             engine
                 .release(id)
                 .map_err(|err| format!("The device is hidden, but it could not be released: {err}"))?;

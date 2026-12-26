@@ -202,6 +202,11 @@ impl Slot {
             .map(|want| lighting::output_with(&self.description, self.off_mode, want, &self.colors, levels))
     }
 
+    /// Whether CaseControl drives the device: from the first setting on, before the device has it.
+    fn is_driven(&self) -> bool {
+        !self.is_faulted() && (self.want.is_some() || self.status == DeviceStatus::Active)
+    }
+
     fn is_faulted(&self) -> bool {
         matches!(self.status, DeviceStatus::Faulted { .. })
     }
@@ -1439,7 +1444,7 @@ impl Shared {
             .devices
             .iter()
             .filter(|(_, s)| !s.is_faulted())
-            .map(|(id, s)| (id.clone(), s.want.is_some() || s.status == DeviceStatus::Active))
+            .map(|(id, s)| (id.clone(), s.is_driven()))
             .collect();
         let mut report = ReleaseReport::default();
         for (id, driven) in ids {
@@ -2132,6 +2137,17 @@ impl EngineHandle {
     pub fn device(&self, id: &DeviceId) -> Option<DeviceView> {
         let st = self.shared().state.lock();
         st.devices.get(id).map(|s| st.view(id, s))
+    }
+
+    /// Whether CaseControl drives the device, from the first setting on: its status stays `Released` until the device
+    /// has been sent something. `false` for a faulted one.
+    pub fn is_driven(&self, id: &DeviceId) -> bool {
+        self.shared()
+            .state
+            .lock()
+            .devices
+            .get(id)
+            .is_some_and(Slot::is_driven)
     }
 
     /// Devices backends found but could not bring up (most recent last, bounded).

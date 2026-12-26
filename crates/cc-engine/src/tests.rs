@@ -17,8 +17,9 @@ use parking_lot::Mutex;
 use crate::engine::{EngineConfig, EngineHandle, Shared, start_with};
 use crate::error::EngineError;
 use crate::hotplug::HotplugSource;
+use crate::lighting::{Out, Output};
 use crate::view::{DeviceStatus, PersistResult, ShutdownMode, SkipReason, Takeover};
-use crate::worker::Timing;
+use crate::worker::{FrameSlot, Timing, Worker};
 
 const RED: Rgb = Rgb::new(255, 0, 0);
 const GREEN: Rgb = Rgb::new(0, 255, 0);
@@ -556,6 +557,53 @@ fn a_listener_is_forgotten_when_it_has_heard_enough() {
     e.release(&id(1)).unwrap();
     assert!(events.try_iter().count() > 1);
     assert_eq!(*heard.lock(), 1);
+}
+
+/// The clock is read before the frame is looked at. Taking a later time for "at once" kept the first frame of every
+/// device waiting until both readings happened to be the same.
+#[test]
+fn a_first_frame_goes_out_with_the_first_look_at_it() {
+    let log = Log::default();
+    let e = engine(30, vec![]);
+    let board = spec(id(1), "Board", DeviceKind::Motherboard);
+    let colors = vec![Rgb::WHITE; 7];
+    let ctrl = FakeCtrl {
+        desc: board.desc,
+        log: log.clone(),
+        behavior: board.behavior,
+    };
+    let (_commands, rx) = crossbeam_channel::bounded(1);
+    let frame = FrameSlot::default();
+    let shared = Arc::clone(e.shared());
+    let mut worker = Worker::new(id(1), 0, Box::new(ctrl), rx, Arc::clone(&frame), shared);
+    let output = Output {
+        stored: DeviceSetting::Direct {
+            colors: colors.clone(),
+        },
+        out: Out::Direct(colors),
+    };
+    let now = Instant::now();
+    *frame.lock() = Some((1, output));
+    std::thread::sleep(Duration::from_millis(2));
+    worker.work(now);
+    assert_eq!(entries(&log, "direct").len(), 1);
+}
+
+#[test]
+fn a_device_is_driven_before_it_has_its_first_colours() {
+    let log = Log::default();
+    let board = spec(id(1), "Board", DeviceKind::Motherboard);
+    let device = Arc::clone(&board.behavior);
+    let e = engine(60, vec![Box::new(FakeBackend::new("fam_a", vec![board], &log))]);
+    assert!(!e.is_driven(&id(1)) && !e.is_driven(&id(2)));
+    // as long as this is held, the device finishes nothing
+    let busy = device.lock();
+    e.set_direct(&id(1), vec![Rgb::WHITE; 7]).unwrap();
+    assert!(e.is_driven(&id(1)));
+    assert_eq!(e.device(&id(1)).unwrap().status, DeviceStatus::Released);
+    drop(busy);
+    e.release(&id(1)).unwrap();
+    assert!(!e.is_driven(&id(1)));
 }
 
 #[test]
