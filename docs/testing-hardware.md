@@ -18,18 +18,20 @@ Families: `msi_mystic_light` (pass JRAINBOW1/2 LED counts as arguments if they d
 
 ## App
 
-- [ ] Start: tray icon present, window opens; `--hidden` starts in tray only.
-- [ ] Devices overview lists all five devices with live previews.
-- [ ] Device view: whole-device colour, zone colour, single-LED selection (click, drag, Ctrl-click) reach the hardware live.
+- [ ] Start: the panel opens next to the clock; `--hidden` starts in the notification area only. A click on the icon opens
+      and closes it, a click beside it closes it, also with the taskbar on the second screen.
+- [ ] The list has all five devices in their colours; colour, effect and brightness for "Everything" reach all of them.
+- [ ] One device alone, and its single LEDs (click, drag, Ctrl-click): colours reach the hardware live.
+- [ ] A device's switch turns its light off and on again with the same colours; so does the one of "Everything".
 - [ ] Hardware mode per device (e.g. Mystic Light Rainbow wave, G560 breathing) with speed/brightness.
 - [ ] Resize JRAINBOW1/2, restart: size persists.
-- [ ] Release device: firmware lighting returns; changing a colour afterwards takes control again.
-- [ ] Profiles: save, apply, rename, delete; tray Apply profile; restart applies the last profile.
+- [ ] Release until the next change: firmware lighting returns; changing a colour afterwards takes control again.
+- [ ] Profiles: new, switch, rename, duplicate, delete; tray Apply profile; restart applies the last profile.
 - [ ] Quit (tray): every device returns to its firmware lighting.
 - [ ] Hot-plug: unplug and re-plug the Wooting and the Lightspeed receiver while running; the device disappears and
       comes back with its setting.
 - [ ] Logitech with G HUB running and with `logi_lamparray_service` running / stopped.
-- [ ] Conflicts page lists OpenRGB, SignalRGB, G HUB, LampArray, inpoutx64; End process / Stop service (UAC) work.
+- [ ] Other lighting software lists OpenRGB, SignalRGB, G HUB, LampArray, inpoutx64; closing them (UAC) works.
 - [ ] FanControl keeps reading sensors and controlling fans the whole time (no errors in its log).
 
 ## Colours across shutdown, sign-out and start (ADR 0001 #42)

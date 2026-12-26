@@ -1,7 +1,7 @@
 # Architecture (v1)
 
-Target: Windows 11, x86_64. One process, one Win32 window, no web view and no UI framework: a Rust workspace whose
-app draws its interface itself (ADR 0001 #49).
+Target: Windows 11, x86_64. One process with an icon in the notification area and one Win32 window, a panel next to the
+clock; no web view and no UI framework: a Rust workspace whose app draws its interface itself (ADR 0001 #49, #50).
 Design goals in priority order: never damage hardware, never interfere with FanControl or other tools, no
 network except the signed auto-update, no admin, nothing used while nothing happens, a backend boundary that admits
 SMBus/PawnIO later.
@@ -23,7 +23,7 @@ crates/
   cc-ui/                   the native interface toolkit: window, layout, drawing, text, controls, tray, screen readers
   cc-demo/                 sample devices, profiles and programs for trying and photographing the app; never released
 apps/
-  desktop/                 the app: pages, tray, start, exit, logon task, updates, and the modes without a window
+  desktop/                 the app: panel, tray, start, exit, logon task, updates, and the modes without a window
     installer/             the NSIS script of the setup
 scripts/                   check.sh (everything CI checks), installer.sh, drive.ps1 (tries the app)
 docs/                      research, decisions, this file
@@ -191,11 +191,10 @@ re-plug of the device while the app runs (hot-plug, profile re-association by `D
   (`Rgb::intensity`). The engine reduces direct colours (and per-LED colours of a mode) for those LEDs to white at
   that intensity (`DeviceDescription::reduce_fixed_colors`) in the buffer, the recorded setting and the output, then
   brightness scales them as usual. A takeover with the default colour drives them at full white, so only brightness
-  matters. The device view hides colour picker and LED selection for a device whose LEDs are all brightness-only
-  (`DeviceDescription::is_brightness_only`) and draws them as white at the output intensity.
-  Per-LED white levels (ADR 0001 #41): instead of colour controls, the device view shows one level slider (0-100 %)
-  per visible brightness-only LED (labelled with the zone name, plus the LED name in a zone with several LEDs), also
-  for the brightness-only zones of a mixed device. A level is stored as a grey in the direct colours
+  matters. For a device whose LEDs are all brightness-only (`DeviceDescription::is_brightness_only`) the panel offers no
+  colours, and its brightness bar tells and sets how bright the LEDs really are.
+  Per-LED white levels (ADR 0001 #41): with brightness-only LEDs selected, the bar of the view of single LEDs sets their
+  level (0-100 %), also on a mixed device. A level is stored as a grey in the direct colours
   (`Rgb::white_level(p)` = `round(p * 255 / 100)` per channel; read back with `Rgb::level_percent`), so it goes through `set_direct` into the `DeviceSetting::Direct` of the active
   profile like any colour edit and survives restarts. The device brightness (and master brightness) scale these greys
   as usual. The NVIDIA Illumination driver writes each zone's own brightness from its LED's intensity
@@ -203,10 +202,11 @@ re-plug of the device while the app runs (hot-plug, profile re-association by `D
   sent with `set_mode` carries its own brightness, for that write only, so a takeover with the readback at 60 % does
   not cap later levels), so a level of p % reaches that zone as exactly p % at full device brightness; zones are
   independent in the `SetControl` struct (tested through the mock `IllumApi`).
-- Takeover (ADR 0001 #33, #35, #36, #37): brightness changes (device and master) and Take over all (`connect_all`)
-  take over a released, non-hidden, non-faulted device in this order: its stored setting, else the mode its driver
-  read back (`DeviceView::hardware`), else the default colour (`Settings::default_color`, "Fallback colour" in the
-  UI, white by default; `EngineConfig::default_color`, `EngineHandle::set_default_color`) as a static colour on
+- Takeover (ADR 0001 #33, #35, #36, #37): brightness changes (device and master) and `connect_all` (the switch of
+  "Everything") take over a released, non-hidden, non-faulted device in this order: its stored setting, else the mode
+  its driver read back (`DeviceView::hardware`), else the default colour (`Settings::default_color`, "Colour for new
+  devices" in the settings, white by default; `EngineConfig::default_color`, `EngineHandle::set_default_color`) as a
+  static colour on
   every LED in its direct mode, scaled by brightness as usual. A device without a direct mode gets its first mode that takes a colour (per
   LED or mode-wide), set to the default colour with speed in the middle and brightness at the top of their ranges;
   only a device without either stays released (none of the current drivers: every MSI, Lightspeed, G560, Wooting and
@@ -328,14 +328,14 @@ re-plugged device still starts undriven.
 - Actions (only on a user click, ADR 0001 #12 and #31), a fixed enum: terminate process (pid + name re-checked on
   the open handle), stop Win32 service, set service start type Auto / Manual, set the `StartupApproved` value
   (`02 ...` on, `03 ...` + FILETIME off, as Task Manager does; Run values are never deleted). "Close" = terminate the
-  entry's processes and stop its running services; drivers are never touched. "Turn off autostart" = StartupApproved
-  off and services to Manual; "Re-enable" restores StartupApproved and the remembered previous start type. Every
+  entry's processes and stop its running services; drivers are never touched. Keeping it off = StartupApproved
+  off and services to Manual; "Start with Windows" restores StartupApproved and the remembered previous start type. Every
   action is checked against a fresh scan (`check_action`) and logged with its entry.
 - Elevation: HKCU writes and terminations of programs without admin work run in the app first. Everything that
   needs administrator rights (HKLM StartupApproved, service stop and start type), the terminations of programs that
   also have admin work (so they run after their services were stopped and set to Manual and nothing restarts them)
   and terminations refused for lack of rights run afterwards in **one** elevated invocation of the app's own
-  executable (`--elevated-actions <request.json>`, `ShellExecuteExW` with `runas`, owned by the main window), so one
+  executable (`--elevated-actions <request.json>`, `ShellExecuteExW` with `runas`, owned by the panel), so one
   click causes at most one UAC prompt. Processes are only ended in the app's own Windows session. `main` enters this
   helper mode before the single-instance guard, the engine or any logging setup. The helper accepts only
   `...\CaseControl\elevated\request-<n>-<n>.json` with no link or reparse point in its path, reads at most 64 KiB
@@ -413,7 +413,7 @@ old roaming `hardware-state.toml` (what released builds wrote) is migrated while
 `unreleased` and `own_lighting` (device-memory tables in it are ignored), and left in place. Logs in
 `%LOCALAPPDATA%\CaseControl\logs`, one file per day (`CASECONTROL_LOG` sets the level).
 Settings: `autostart`, `start_minimized`, `frame_rate`, `detectors.<family> = true|false`, `conflicts.check_openrgb_port`,
-`conflicts.dont_ask` (catalog ids the start dialog no longer asks about), `conflicts.previous_start_types` (service name
+`conflicts.dont_ask` (catalog ids with "Warn about it" switched off), `conflicts.previous_start_types` (service name
 -> start type before CaseControl set it to Manual), `last_profile`. The switches of ADR 0001 #42 are top-level fields,
 each written only when it differs from its default: `keep_colors_on_sign_out` (default true), `save_to_devices`
 (default false), `apply_before_sign_in` (default false); the desktop app reads them as `prefs::PowerSettings`. Profile: per `DeviceId` a `ModeState` or a direct color buffer, plus the device brightness per `DeviceId`. Unknown keys preserved.
@@ -432,24 +432,28 @@ Profiles (ADR 0001 #24, #33, #40):
   Save / Save as, and `set_device_brightness(id, percent)` has no `persist` flag any more.
 - Applying a profile (switch, start, new, duplicate, delete of the active one) uses `EngineHandle::apply_replacing`:
   connected devices the profile has no entry for forget their setting and, if driven, fall back to their own mode
-  (readback), else the fallback colour (ADR 0001 #36); a device none of these fit is released.
+  (readback), else the colour for new devices (ADR 0001 #36); a device none of these fit is released.
 - New profile: empty (no settings, no brightness entries), named "Profile N" with the lowest free N >= 1, becomes
   active and is applied. Duplicate: "<name> copy", then "<name> copy 2", ... (the name is cut so the suffix fits 64
   characters), becomes active. Rename: any profile; the active one follows. Delete: refused for the last profile;
   deleting the active one activates the first remaining one in list order and applies it.
-- Global per-device overrides (hidden devices and zones, zone sizes) and the fallback colour are settings, not part
-  of profiles. Device brightness changes that versions before ADR 0001 #40 kept in the settings are laid over the
+- Global per-device overrides (hidden devices and zones, zone sizes) and the colour for new devices are settings, not
+  part of profiles. Device brightness changes that versions before ADR 0001 #40 kept in the settings are laid over the
   active profile on the next start, saved into it and cleared.
 
 ## Interface toolkit (`cc-ui`)
 
 What the app needs of a UI framework and nothing else; every module says in its first lines how it works.
 
-- **Window** (`window`): one hidden top-level window for the whole life of the process. It owns the tray icon and hears
-  about the end of the session. Windows keeps its frame (shadow, corners, resizing, snapping), the title bar is part of
-  the page. Everything needed to draw exists only while the window is on screen; hiding it frees all of it and gives
+- **Window** (`window`, `spot`): one top-level window for the whole life of the process, hidden most of the time. It owns
+  the tray icon and hears about the end of the session. On screen it is a panel without a frame, always on top and not in
+  the taskbar; Windows draws its corners, its line and its shadow. `spot` finds its place: the free corner next to the
+  clicked icon or the clock, also with a taskbar that hides itself, on another side or on another screen. The page says how
+  high it is, and the window follows, right after a refresh of the screen so that no half-painted height is seen. When
+  another window is used, the app is told and hides it; a click on the icon that has just closed it by that does not
+  open it again. Everything needed to draw exists only while the window is on screen; hiding it frees all of it and gives
   the memory back.
-- **Description** (`ui`, `widgets`): the app describes its whole window as boxes (`View::view`), once for every input
+- **Description** (`ui`, `widgets`): the app describes its whole panel as boxes (`View::view`), once for every input
   that changes something and once more when the app reacted to it. There is no second copy of the state that could get
   out of step. A description takes well under a millisecond.
 - **Drawing** (`layout`, `paint`, `scene`, `canvas`, `text`, `icon`): boxes become drawing steps; the window is divided
@@ -464,19 +468,19 @@ What the app needs of a UI framework and nothing else; every module says in its 
   | Direct3D 11 in software (WARP), Direct2D, DirectComposition | 29 ms | 3.1 ms | 12 MB | 0 |
   | Direct3D 11 on the graphics card, Direct2D, DirectComposition | 173 ms | 3.1 ms | 18 MB | 24 MB |
 
-- **Time:** no timer and no frame without a reason. The exceptions end by themselves: a tooltip's delay, a toast, a
-  blinking text cursor (for 5 s).
+- **Time:** no timer and no frame without a reason. The exceptions end by themselves: a tooltip's delay and a blinking
+  text cursor (for 5 s).
 - **Screen readers** (`a11y`): the boxes with a name or a text through AccessKit, which starts only when a program asks.
 - **Tests** (`stage`): a window that is only memory. A test clicks and types by the names of the controls, and can take
   a picture.
 
 ## Desktop app (`apps/desktop`)
 
-- **Start** (`lib.rs`): settings and profile names are read, the window is shown, and beside it the keeper thread
+- **Start** (`lib.rs`): settings and profile names are read, the panel is shown, and beside it the keeper thread
   (`core.rs`) opens the engine and looks for the devices. The window's thread never waits for a device, a file or
   another program: that is a `Core::job`, a thread that does one thing, sends the result to the window and ends.
-- **Closing** hides the window; the process stays in the notification area with its menu (Show, the profiles, Release
-  devices, Quit) and does nothing until something happens.
+- **Closing** hides the panel; the process stays in the notification area with its menu (Open, the profiles, Release
+  devices, Quit) and does nothing until something happens. A click on the icon opens the panel again in about 11 ms.
 - **Outside world** (`world.rs`): the folders, the account, the devices, the tasks, autostart entries, other programs and
   administrator rights are reached only through this module; a test refuses the direct way. In a build with the cargo
   feature `demo`, and in every test, all of it is the sample world of `cc-demo`: nothing real is read or changed,
@@ -490,18 +494,22 @@ What the app needs of a UI framework and nothing else; every module says in its 
   line that names `--apply-at-boot` or `--uninstall-cleanup` in any other form (any case, also inside a longer
   argument) exits with code 2 before anything starts (`boot::malformed_mode_invocation`), and the window refuses to
   start in session 0 (`refuse_session_zero`, exit code 2).
-- **What the pages can do** is in `commands.rs`: every change to a device, a profile or a setting, with the checks that
-  keep hidden devices and zones dark. Brightness and the fallback colour go live while dragging and are saved with the
-  final value; when saving fails, the engine goes back to the saved one.
-- **Conflicts at start** (ADR 0001 #31): once the devices were found (also with `--hidden`) a job scans; device control is
-  already running. RGB suites that affect a detected, non-hidden device, are not in `conflicts.dont_ask` and have
-  something to close or an autostart item that is on form the start dialog. If it is not empty the window is shown with
-  it. The dialog offers per program "Close now" and "Turn off autostart" (preselected) and "Don't ask again"; Proceed
-  runs everything with at most one UAC prompt and shows what came of it. While a program of the dialog still starts with
-  Windows, a warning notice reopens the dialog. Vendor tools appear only on the Conflicts page.
-- **Pages** (`ui/`): Lighting (the overview, and each device), Conflicts, Settings. English. Rules and look are in
-  `docs/design-system.md`. The device page shows what was asked for until the device has it, so older news from the
-  device never moves a control back.
+- **What the panel can do** is in `commands.rs`: every change to a device, a profile or a setting, with the checks that
+  keep hidden devices and zones dark. Brightness and the colour for new devices go live while dragging and are saved with
+  the final value; when saving fails, the engine goes back to the saved one.
+- **Conflicts at start** (ADR 0001 #31, #50): once the devices were found (also with `--hidden`) a job scans; device control
+  is already running. If a lighting suite interferes (`conflicts.rs`: it affects a detected, non-hidden device, is not in
+  `conflicts.dont_ask`, and runs with something to close or starts with Windows), the panel opens once with the view of
+  other programs. Its one button closes them and keeps them from starting with Windows, with at most one UAC prompt
+  (`conflict_plan.rs` plans, `conflict_actions.rs` runs), and the view says what came of it. The tools of the makers never
+  open the panel; while anything interferes, a line at the bottom of the first view says so.
+- **Views** (`ui/`): the first one with everything used daily (`home.rs`), single LEDs (`leds.rs`), other programs
+  (`programs.rs`), settings (`settings.rs`). English. Rules and look are in `docs/design-system.md`. `facts.rs` is where a
+  device's state becomes what the views show and what a click turns into, the same for one device and for all.
+  `changes.rs` holds what was asked for until the device has it, so older news from the device never moves a control
+  back, and what Undo goes back to: up to 20 snapshots of the engine (`EngineHandle::snapshot`, `restore`), one before
+  every change of colour, effect or brightness. Going back touches only the devices that differ. Another profile, other
+  devices or other LEDs end what can be undone.
 
 ### Colours across shutdown, sign-out and start (ADR 0001 #42)
 
@@ -545,9 +553,9 @@ What the app needs of a UI framework and nothing else; every module says in its 
   instance to finish now, then takes `cc_system::DeviceLock` (waits at most 10 s, then starts anyway and logs it) and
   keeps it on the keeper thread until `shut_down` stopped the engine. So the machine state is read after a
   start-up instance wrote its last records.
-- **"Apply colours before sign-in"** (Settings, Startup; its own job, so the settings
+- **"Apply colours before sign-in"** (settings; its own job, so the settings
   lock is not held during the UAC prompt): on sends `RegisterBootTask`, off `RemoveBootTask` with entry
-  `BOOT_TASK_ENTRY` straight to `elevated::run_admin_batch` (one UAC prompt, owned by the main window). The setting
+  `BOOT_TASK_ENTRY` straight to `elevated::run_admin_batch` (one UAC prompt, owned by the panel). The setting
   `apply_before_sign_in` changes only when the helper reports success; a declined prompt or a failure leaves it and
   the reason is shown in Settings (`commands::boot_task_error_text`: the helper's complete
   sentences, such as a prompt approved with another account, a request owned by Administrators or a task that is not
@@ -573,7 +581,7 @@ What the app needs of a UI framework and nothing else; every module says in its 
   signed-in instance sets the yield signal, stops with `ShutdownMode::Keep`, lets go of the lock and exits. It never
   writes the devices' memory (no save, no restore; pending restores wait for the signed-in app). The machine state is
   written as usual (unreleased markers).
-- **"Save colours to the devices"** (Settings, Hardware): saves the switch, then on
+- **"Save colours to the devices"** (settings): saves the switch, then on
   `persist_all(10 s)`, off `restore_saved(10 s)` (pending restores of absent devices stay and run when the device
   connects). Further triggers while on: tray Quit, `--quit`, Update now (before the installer), sign-out and
   shutdown/restart (see the table); never live edits, never `--apply-at-boot`. Every per-device result is logged;
@@ -592,11 +600,8 @@ What the app needs of a UI framework and nothing else; every module says in its 
   the start-up task exists (read back; when it cannot be read, the `apply_before_sign_in` setting decides) and the
   uninstall is not silent removes it through the elevated helper (one UAC prompt; declining is logged; a silent
   uninstall leaves the task and logs it). Best effort, always exit code 0.
-- Settings page: group Startup ("Start with Windows", "Start minimized", "Apply colours before sign-in" with the hint
-  "Needs administrator rights to turn on or off."), then group Hardware ("Keep colours when signing out"; "Save colours
-  to the devices" with the hint "Devices that can store lighting show it from power-on. Writes their memory at most
-  once per session." and the note line under it). Each of these two switches is disabled only while its own
-  job runs (the other stays usable); errors show in the page's error notice as they are.
+- "Apply colours before sign-in" and "Save colours to the devices" are each disabled only while their own job runs (the other
+  stays usable); errors show in the settings' error notice as they are.
 
 ## Updates (`apps/desktop/src/updater.rs`, ADR 0001 #39, #41)
 
@@ -619,7 +624,7 @@ The app's only network access. Release builds only; debug builds never check, do
   they are marked (`pending.attempted`), so an update whose installer ran without installing it is removed the next
   time instead of started again, and an installer that cannot be started removes them at once.
 - Every step is logged; failures (offline, GitHub down, bad signature) are retried at the next interval. No dialog.
-- **Settings, About** (ADR 0001 #41): an "Updates" row with the status, "Check for updates" and "Update now". "Ready" is
+- **Settings, last line** (ADR 0001 #41): the version with the status, and "Check" or "Update now". "Ready" is
   never stored: it follows from the pending files, so it cannot outlive the update. A check already running is not
   started twice.
 - **Update now** (only while an update is pending and nothing runs) makes sure of the pending update first
@@ -644,10 +649,10 @@ from outside: a trial under another name never touches an installed CaseControl.
 - `cc-drivers`: packet builders tested byte-exact against transcripts derived from the reference C++ (FakeTransport).
 - `cc-conflicts`: scanners and system actions behind traits; tests inject fake process/service/autostart lists and a
   fake `SystemOps`, so no test terminates, stops or writes anything.
-- `cc-ui` and `apps/desktop`: tests drive the pages over the sample devices by the names of their controls
-  (`cc_ui::stage`), without a window. `ui/tour.rs` walks through every page and leaves pictures on request.
-- The whole app: `scripts/drive.ps1` starts a build with the sample devices, clicks, types and photographs its real window
-  (`.claude/skills/verify/SKILL.md`).
+- `cc-ui` and `apps/desktop`: tests drive the panel over the sample devices by the names of its controls
+  (`cc_ui::stage`), without a window. `ui/tour.rs` walks through every view and leaves pictures on request.
+- The whole app: `scripts/drive.ps1` starts a build with the sample devices, clicks, types and photographs its real panel,
+  on a desktop nobody sees (`.claude/skills/verify/SKILL.md`).
 - Hardware tests are manual, run on this machine, documented in `docs/testing-hardware.md` as a checklist.
 
 ## CI (GitHub Actions, `windows-latest`)
@@ -676,4 +681,4 @@ compatible with the project's GPL-2.0-or-later).
 (hot-plug and power notifications, named mutex), in `cc-nvapi`, in the `sys` module of `cc-conflicts` (Toolhelp, service
 control manager, process termination, ShellExecuteEx), in the `sys` module of `cc-system` (Task Scheduler COM, the
 cross-session mutex, token / WTS / account and file security queries, the message between two instances, WinHTTP) and in
-`cc-ui` in `window`, `tray`, `text` and `clipboard`; each block carries a `// SAFETY:` comment.
+`cc-ui` in `window`, `spot`, `tray`, `text` and `clipboard`; each block carries a `// SAFETY:` comment.

@@ -1,37 +1,95 @@
 # CaseControl design system
 
-**Status: decided** (ADR 0001 #30, which amends #23). The owner's choices are listed under
-[Decisions](#decisions). Later choices of the owner are in ADR 0001 #36, #37, #40, #41 and #43 to #45. The native
-interface (ADR 0001 #49) kept the look and the behaviour; what differs from the web version is listed under
-[Native details](#native-details).
+**Status: decided.** The owner chose the panel next to the clock on 2026-12-26 from three drafts that could be used
+(ADR 0001 #50). It replaces the window with sidebar and pages. What was decided before and still holds is listed under
+[Decisions](#decisions).
 
 Where it lives:
 
 - `crates/cc-ui/src/theme.rs`: the tokens, the one source of truth for colours, type and sizes.
-- `crates/cc-ui/src/widgets.rs`: the controls. Pages use them and do not style their own.
+- `crates/cc-ui/src/widgets.rs`: the controls. Views use them and do not style their own.
 - `crates/cc-ui/src/icons.rs`: the icons.
-- `apps/desktop/src/ui/`: the pages, and what only CaseControl has (LED preview, colour picker, mode controls).
+- `apps/desktop/src/ui/`: the views, and what only CaseControl has (profile tiles, colour disc, picture of the LEDs).
 
 This document has what the code does not say: the rules, and why something looks the way it does. Names in `code` are
 the names in the code.
 
 ## Principles
 
-1. **The device is the colour.** The interface is neutral greys and white. Saturated colour on screen comes from LED
-   previews and colour swatches (ADR #23). The one exception (ADR #30): a muted red for Faulted, errors and danger
-   and a muted amber for warnings, as text and thin lines only. Nothing competes with the previews: no gradients,
-   glows, glass, coloured accents, emoji or decorative icons. Where the owner asked for icons (ADR #44: sidebar,
-   Lighting toolbar and device items; ADR #45: device view), they are monochrome Lucide icons in text colours.
-2. **Few, large things with space around them** (ADR #15). Prefer one more scroll over one more column. Large
-   spacing separates sections; lines are the exception.
-3. **Calm native tool.** System font, Windows conventions (title bar buttons, toggle switches for settings that
-   apply at once, context menus). Nothing moves on its own.
-4. **Words carry meaning.** Status and danger are readable from the text alone; any visual cue is extra. The one
-   exception is the [status icon](#status-icon) of a device or hidden zone (ADR #44, #45): a distinct shape per status,
-   with the word as its tooltip and for screen readers.
-5. **Every value comes from a token, every repeated pattern from a control.** If a page needs a value that is not
-   a token, the tokens are wrong or the page is.
+1. **It is there for ten seconds.** Someone wants another colour, less light, or no light, and then goes on with what
+   they did. All of that is in the first view, without opening anything.
+2. **The lights are the only colour.** The panel is black and white. Saturated colour on it comes from profiles, the
+   disc and the devices' own colours. The one exception: a muted red for errors and danger and a muted amber for
+   warnings, as text and thin lines only.
+3. **One set of controls.** What is chosen in the list, everything or one device, is what the controls above it act on.
+   There is no second place that sets a colour or a brightness.
+4. **Say only what is new.** No subtitle, hint or badge that repeats what the panel already shows. A thing that is as it
+   should be is not mentioned; one that is not gets a line.
+5. **Nothing is lost by trying.** Changes go out at once, Undo takes them back, and turning a light off keeps its
+   colours. Only what cannot be taken back asks first.
 6. **Nothing happens without a reason.** No animation, no polling, no redraw while nothing changes (ADR #49).
+
+## The panel
+
+- **Place:** 372 px wide (`WINDOW`), as high as its content and at most 880 px, 12 px away from the taskbar and the edge of
+  the screen, in the corner of the clock, on the screen whose icon was clicked. It never leaves the screen and cannot be
+  moved.
+- **Opening and closing:** a click on the icon, also a second one. A click beside it and Escape in the first view close
+  it too. It stays open while Windows asks for permission for something that was started in it. It is always on top and
+  never in the taskbar.
+- **Where it opens:** in the first view with everything chosen, or, within a minute after it was closed, where it was.
+- **Height:** the lower edge stays where it is and the upper one follows the content. During a drag the height stays. When
+  there is not enough room the list of devices scrolls, on a very low screen the whole view.
+- Windows draws the round corners, the thin line around it and the shadow.
+
+### First view
+
+```
+┌──────────────────────────────────────┐
+│ [▒▒▒▒▒▒] [▒▒▒▒▒▒] [▒▒▒▒▒▒] [+]       │  profiles in their colours, the active one has a ring and a menu
+│ Evening v  Focus   Movie night       │
+│                                      │
+│ Everything        ↶ [Solid v] [#hex] │  what is chosen, Undo, its effect, its colour as text
+│ o              ___               o   │
+│ o            /     \             o   │  the disc and ten quick colours beside it
+│ o           |       |            o   │
+│ o            \ ___ /             o   │
+│ [☼ ████████████████████          80] │  brightness
+│                                      │
+│ Everything                      (on) │  the list: a click chooses
+│ Mainboard      ▬▬▬▬▬▬▬▬     >   (on) │  its colours, its single LEDs, its light
+│ Keyboard       Breathing    >   (on) │
+│ 1 left alone v                       │
+│ ──────────────────────────────────── │
+│ 1 program interferes              ⚙  │
+└──────────────────────────────────────┘
+```
+
+### The other views
+
+They open in the same panel, with an arrow back at the top left; Escape, Alt+Left and the mouse's back button go back too.
+
+- **Single LEDs** (`>` in a device's row): a picture of the device above the same disc and brightness bar. They act on what
+  is selected in the picture, else on the whole device. A zone's row has its name, its number of LEDs where that can be
+  changed, and a switch for its light. At the bottom "Device info" and a menu with what is needed rarely.
+- **Settings:** one short list; what hardly anyone changes is folded under "Advanced".
+- **Programs that interfere:** see [below](#other-programs).
+
+### Where everything is
+
+| What | Where |
+|---|---|
+| One colour, effect or brightness for all devices | first view, "Everything" chosen |
+| The same for one device | first view, the device chosen |
+| All off and on, one device off and on | the switches in the list |
+| Single LEDs and zones, zones off, number of LEDs | `>` in the device's row |
+| Speed, direction, colours of an effect | below the disc while the effect runs |
+| Profiles: switch, new, rename, duplicate, delete | tiles; the menu at the name of the active one; the digits 1 to 9; the icon's menu |
+| Release a device, save to it, leave it alone | right-click on its row; the menu in its view |
+| Release all devices | right-click on "Everything"; the icon's menu |
+| Devices that are left alone or did not start | the fold below the list |
+| Look for devices again, colour for new devices, start, sign-in, updates | Settings |
+| Other lighting programs | the line at the bottom while one interferes; else Settings |
 
 ## Tokens
 
@@ -40,259 +98,142 @@ All in `theme.rs`. One neutral ramp without tint (R = G = B), plus the two statu
 | Token | Value | Use |
 |---|---|---|
 | `LED_OFF` | `#0b0b0b` | a lamp that is off |
-| `BG`, `ACCENT_TEXT` | `#141414` | page background; text on the accent |
-| `SURFACE` | `#1a1a1a` | sidebar, dialogs, menus, notices |
-| `RAISED` | `#222222` | buttons, fields, tooltips, toast |
-| `HOVER` | `#2a2a2a` | under the pointer |
-| `PRESSED`, `BORDER` | `#2f2f2f` | held down; lines between things |
-| `BORDER_STRONG` | `#3d3d3d` | lines around fields and overlays |
-| `TEXT_DISABLED` | `#6e6e6e` | text that cannot be used now, slider tracks, edge of a switch, a field under the pointer |
+| `BG`, `ACCENT_TEXT` | `#151515` | the panel; text on the accent |
+| `SURFACE` | `#1c1c1c` | menus, dialogs, tooltips, notices |
+| `ROW_HOVER` | `#1e1e1e` | a row of a list under the pointer |
+| `RAISED` | `#222222` | buttons and fields |
+| `BORDER`, `TROUGH` | `#262626` | thin lines; the empty part of the brightness bar |
+| `ROW_CHOSEN` | `#292929` | the chosen row |
+| `HOVER` | `#2e2e2e` | buttons and menu entries under the pointer |
+| `PRESSED`, `BORDER_STRONG` | `#383838` | held down; lines around menus and dialogs |
+| `TEXT_DISABLED` | `#6e6e6e` | text that cannot be used now, slider tracks, the edge of a switch that is off |
 | `TEXT_FAINT` | `#8a8a8a` | placeholders |
-| `TEXT_MUTED` | `#a0a0a0` | descriptions, labels, hints, icons |
-| `TEXT`, `ACCENT`, `FOCUS` | `#e8e8e8` | text; what is chosen or on; the focus ring |
+| `TEXT_MUTED` | `#a0a0a0` | secondary text and icons |
+| `TEXT`, `ACCENT`, `FOCUS` | `#ededed` | text; what is chosen or on; the focus ring |
 | `ACCENT_HOVER` | `#ffffff` | the accent under the pointer |
-| `DANGER` | `#f07178` | Faulted, errors, danger actions |
-| `WARNING` | `#d4a54a` | warnings, a running conflict |
+| `DANGER` | `#f07178` | errors and dangerous actions |
+| `WARNING` | `#d9a94e` | warnings, a program that interferes |
 
-- **Surfaces:** each level is one step lighter. A thing on `SURFACE` goes to `RAISED` under the pointer, a thing on
-  `RAISED` to `HOVER`.
-- **Red and amber** are text, 1 px lines and the 3 px edge of a notice. Never fills or large areas, never inside the
-  LED stage.
-- **Spacing** is a multiple of 4 px: 8 inside a control and between icon and label, 12 between related things, 16
-  inside a group, 24 between groups and as the padding of dialogs, 40 from the page header to the content, 56 between
-  sections.
+- **Red and amber** are text, 1 px lines and the 3 px edge of a notice. Never fills or large areas.
 - **Type:** Segoe UI Variable Text; Cascadia Mono or Consolas (`Font::mono`) for ids, hex values, paths and commands.
-
-  | Token | Size | Weight | Use |
-  |---|---|---|---|
-  | `XL` | 28 px | 600 | page title, one per page |
-  | `LG` | 18 px | 400 or 600 | section titles and dialog titles (600); names in lists (400) |
-  | `MD` | 15 px | 400 or 600 | body, controls; device names on Lighting (600) |
-  | `SM` | 13 px | 400 | hints, metadata, badges, zone names |
-
-  Running text stops at about 60 characters. Numbers that change have figures of equal width (`Font::tabular`) and a
-  readout of fixed width, so nothing next to them moves. Sentence case everywhere ("Save to device").
-- **Corners** (`RADIUS`): 6 for LED keys and small swatches, 10 for controls, menus and notices, 18 for device items and
-  dialogs; `ROUND` for pills, dots and switches. The overview preview keeps 3 px key corners, since 6 px would turn
-  its small keys into dots.
-- **Elevation:** no shadows in the page, and no cards. Only overlays (menu, dialog, toast, popover, tooltip) have the
-  one soft shadow.
-- **Icons** (ADR #43): every icon is a [Lucide](https://lucide.dev) icon, kept as path data in `icons.rs` and drawn as
-  strokes, so it is sharp at every scale. 16 px (`ICON`), 14 px in menus and for chevrons (`ICON_SM`), 14 px with thin
-  strokes for the window buttons. The control around an icon carries the name.
-
-## Layout
-
-The window is at least 860 x 560 and opens at 1100 x 720 (logical pixels).
-
-```
-┌───────────────┬──────────────────────────────────────────────┐
-│ ◉ CaseControl │  (drag region)                   ─   □   ✕   │  32 px, TITLEBAR
-│               │                                              │
-│ (i) Lighting  │   [Lighting controls]       [View actions]   │  toolbar row (optional)
-│ (i) Conflicts │                                              │
-│ (i) Settings  │   content                                    │
-│               │                                              │
-│ v0.1.0        │                                              │  version, bottom left
-└───────────────┴──────────────────────────────────────────────┘
-  220 px           56 px on both sides, 32 px in a window under 1100 px
-```
-
-- **Sidebar** 220 px, fixed. The content scrolls on its own; the sidebar and the window buttons stay put.
-- **Page widths:** text pages (Conflicts, Settings) stop at 760 px, left aligned; settings rows at 640 px. The device
-  pages are fluid up to 1440 px (ADR #28).
-- **Lighting:** the devices stand in a grid of at most three columns, none narrower than 280 px: two at 860 and
-  1100 px, three from about 1600 px. The toolbar is one row; under 964 px window width its left group takes the first
-  row on its own and wraps.
-- **Device view** (ADR #45): the header row, notices, the selection row, then the preview and to its right the settings
-  column (300 px) behind a thin line, 32 px on both sides of it. The preview is centred in the area left of the line,
-  so a device with few LEDs does not look lost. Under 700 px of content width the column drops below the preview.
-  Notices of the header and the stage show under the header, notices of the column's controls in the column.
-
-  ```
-  <  [kbd] Keyboard  (v) (i)              [sun] ──●── 100 %  [eye] [...]
-
-  All visible zones  [all] [none] [?]
-                                       | [mode] Static (per LED) v
-                                       | o o o o o o
-               preview                 | o o o o (pip)
-                                       |
-                                       | LED count
-                                       | Header
-                                       | [ 30 ]  0 to 120
-  ```
+  `LG` 16 px bold for the title of a view and of dialogs, `MD` 14 px for everything, `SM` 12 px for second lines, names of
+  zones and groups. Numbers that change have figures of equal width (`Font::tabular`).
+- **Room:** 16 px at the sides (`SIDE`), 14 px between the parts of a view (`GAP`). Rows of lists are 35 px high and reach
+  8 px further out (`OUT`), so that their text stands on the same line as everything else.
+- **Corners** (`RADIUS`): 6 for buttons, fields, rows and tiles, 8 for menus, notices and the brightness bar, 10 for
+  dialogs; `ROUND` for dots and switches.
+- **Shadows** only under what lies over the panel (menu, dialog, tooltip, popover), and under the panel itself.
+- **Icons:** every icon is a [Lucide](https://lucide.dev) icon, kept as path data in `icons.rs` and drawn as strokes, so
+  it is sharp at every scale. They are grey. The control around an icon carries the name.
 
 ## Components
 
-Every control has these states: under the pointer (one surface step up), held down, focused by keyboard, disabled
-(`TEXT_DISABLED`, no reaction). Busy means: the label says what happens ("Scanning…") and the control is disabled; no
+Every control has these states: under the pointer (one step lighter), held down, focused by keyboard, disabled
+(`TEXT_DISABLED`, no reaction). Busy means: the label says what happens ("Closing…") and the control is disabled; no
 spinner.
 
-### Shell, sidebar and title bar
+### Profile tiles
 
-- The app icon and "CaseControl" at the top of the sidebar are part of the drag region; double-clicking the strip at the
-  top maximises. Nothing else goes into the strip.
-- A page's entry is an icon and a word (Lighting, Conflicts, Settings), current and under the pointer `TEXT` on
-  `RAISED`.
-- The window buttons have Windows' behaviour, with the snap layouts over the maximise button. Close goes grey, not red
-  (ADR #23), and hides the window to the notification area.
+A tile shows the colours of its profile, one for each group of similar ones, ordered by hue so that they run into each
+other without mud between them. Effects that bring their own colours only count when there is nothing else. A click
+makes it active; there is no separate "apply". At most four stand next to each other, more wrap. The active one has the
+ring and, at its name, the menu.
 
-### Page header
+### Colour disc
 
-- Lighting, Conflicts and Settings have no visible title (the sidebar shows it); the heading is there for screen
-  readers. The toolbar row, if there is one, is the first thing on the page.
-- The device view's header is one row: back, kind icon, name, status icon and "Device info"; at the right brightness,
-  Show hidden and "More actions". The slider shrinks before anything wraps.
-- A toolbar holds only controls that act at once. Take over all / Release all and the profile name are its only words.
+- The angle is the hue, the distance from the middle the saturation, always at full light: how bright it is belongs to
+  the bar below, not to the colour. Its outermost ring is all pure colour, so that pure colours are easy to hit.
+- One mark shows the colour. If what is chosen has several, small marks show them, and the hex field says "Mixed";
+  picking makes them one.
+- Quick colours stand beside it because they are used most: white on top, then around the circle. The black one is
+  "Off": for a whole device it turns the light off and keeps the colours, for single LEDs it is black.
+- White lamps have no colour. Where only they are chosen the disc is dimmed and says "White only", so that the list
+  below stays where it is.
+- Keys: left and right turn the hue by 2 degrees, up and down change the saturation by 2 %, with Shift five times as much.
 
-### Device item
+### Brightness bar
 
-One device on Lighting (ADR #44): the LED preview directly on the page, below it kind icon, name and status icon, then
-one line about what it shows. No kind or vendor text. The previews of a row stand on one line, so the names below them
-line up. The whole item opens the device; under the pointer it is tinted and nothing else. A hidden item (Show hidden
-on) is at 45 % opacity, does not open and keeps its menu. Right-click, Shift+F10 or the Menu key opens Hide / Unhide.
+As wide as the panel and 40 px high, because it is used most. The filled part is the value, which stands in it as a
+number. It is the device's brightness, or everything's; both multiply. For white lamps, whose level is their only
+property, the bar says how bright they really are. An effect that a device can only show at its own brightness disables
+it and says so.
 
-### Status icon
+### Rows of devices
 
-Active `CIRCLE_CHECK` (`TEXT`), Released `CIRCLE_DASHED` (`TEXT_MUTED`), Faulted `TRIANGLE_ALERT` (`DANGER`), Hidden
-`EYE_OFF` (`TEXT_FAINT`). It shows what the engine reports, never a guess. The word is its tooltip and is read with the
-name.
+Icon, short name ("Keyboard"; the full one is in "Device info"), then what it shows: a band in the colours of its
+zones, or the name of the effect with its colours as dots. Then `>` for the single LEDs and the switch. The name of the
+product only comes in when two devices are of the same kind.
 
-### Button
+### Picture of the LEDs
 
-| Variant | Use |
-|---|---|
-| plain | almost everything |
-| `primary` | the one main action of a view |
-| `ghost` | low-weight actions in rows, zone names on the stage |
-| `danger` | End process, Stop service, Delete, and the confirm button of their dialogs: plain with red text |
-
-36 px high, `small` 28 px for rows and dense groups. Labels are verbs that name the result ("Release", "End process
-OneApp.exe"). At most one `primary` per view. A danger action opens a dialog first, in which Cancel has the focus.
-
-### Icon button
-
-Only for actions every Windows user reads from the icon alone (close, back, help, "More actions", a chevron) and where
-the owner chose it: Show hidden and Rescan on Lighting (ADR #44); Show hidden, "Device info", "More actions", Select
-all and Select none in the device view (ADR #45); End process / Stop service in a row of Conflicts (ADR #43). Its name
-is required and shows as a tooltip, also while it is disabled. A toggle keeps one name in both states.
-
-### Tooltip and popover
-
-- A tooltip is text only: the name behind an icon, or a short explanation behind a "?". It shows at once under the
-  pointer and on keyboard focus, stays while the pointer is on it, and Escape closes it. It is never the only place of
-  something a control needs. Text that is cut off shows in full after half a second.
-- A popover (`popover`) is a small panel under its button, for facts people may want to copy ("Device info") and for the
-  colour picker of a colour button. Escape and a click outside close it; Escape gives the focus back.
+- **Shapes:** a keyboard is a grid of keys, a strip a row of dots, a zone that lights as one a small lamp in the line of its
+  name. They fill the width: keys up to 44 px, dots between 10 and 24 px. Edges lie on whole device pixels.
+- **Colour:** what the device shows at its brightness; dim lamps are drawn a little brighter than they are, as the eye
+  sees them. Off is `LED_OFF`; a thin line keeps every LED visible.
+- **Unknown colours** (an effect with its own colours, a device that cannot say what it shows) are empty outlines. Never
+  draw white or black for a colour that is not known.
+- **Selection:** a white outline with a gap. Click selects, dragging sweeps several, Ctrl adds, a zone's name selects the
+  zone. With an effect that has one colour per zone, zones are selected. Nothing selected means the whole device.
 
 ### Switch, checkbox, segmented control
 
-- A switch is a setting that applies at once: label and hint left, switch right, the whole row can be clicked. It
-  flips at once and goes back when the change failed.
-- A checkbox is a choice that a later button carries out (the start dialog).
-- A segmented control is for two to four short options that exclude each other (Direction). Longer lists are a select.
+- A switch applies at once, flips at once and goes back when the change failed. In a list it stands at the right edge.
+- A checkbox is a choice that a later button carries out ("Keep it from starting with Windows").
+- A segmented control is for two to four short options that exclude each other (Direction).
 
-### Slider and number field
+### Buttons
 
-- A slider always shows its value. Changes go out live while dragging (ADR #21); what is saved is the value at the end
-  of the gesture. Where the exact number matters (frame rate) a number field edits the same value.
-- Every brightness control is the same labelled slider with a sun as its label. On a released device it takes over like
-  every lighting control; if the engine cannot take the device over it is disabled with the hint "Set a colour or mode
-  first."
-- A number field takes the value on Enter or when it is left, and steps with the arrow keys and the wheel. A number out
-  of range is brought into it; the range stays visible next to the field.
+32 px high, `small` 26 px. Labels are verbs that name the result ("Close all and keep them off"). At most one `primary`
+per view. `danger` has red text and asks first, with Cancel focused. An icon alone only where every Windows user reads it
+(back, more, settings, undo, look again); its name is required and shows as a tooltip.
 
-### Text field
+### Fields
 
-A fill one step lighter than the page and a thin line; focused, the line is white and has the ring. Every field has a
-name. Right-click opens Cut, Copy, Paste and Select all.
+A fill one step lighter than the panel; focused, a white line and the ring. Right-click opens Cut, Copy, Paste and Select
+all. A number field takes the value on Enter or when it is left, steps with the arrow keys and the wheel, and brings a
+number out of range into it.
 
-### Select, menu, menu button
+### Menu, select, popover, tooltip, dialog
 
-- A select looks like a text field with a chevron and is as wide as its longest option. Its list looks like a menu and
-  marks the chosen option.
-- A menu opens at the pointer or under its button, stays inside the window and has one level. Arrow keys move, Enter
-  chooses, Escape closes. A context menu's actions are also reachable another way or harmless.
-- "More actions" collects the less common actions of a row or of the device. Its entries carry the words the buttons
-  would have; the button is not there when there is nothing in it.
+- A menu opens at the pointer or under its button and stays inside the panel; one that is longer scrolls. Arrow keys move,
+  Enter chooses, Escape closes. Everything in a context menu can also be reached another way.
+- A select is as wide as what it shows and marks the chosen entry. "Mixed" and "Own lighting" can be shown but not chosen.
+- A tooltip is the name behind an icon, or a text that was cut off. It is never the only place of something needed.
+- A dialog asks a question as its title, says what happens and what cannot be undone, and repeats the action on its
+  button. Only deleting a profile, writing to a device's memory and ending a single program ask.
+- Escape and a click outside close all of them; the focus goes back to where it was.
 
-### Dialog
+### Notices
 
-A question as the title ("Save to device?"), what happens and what cannot be undone as the text, Cancel first and
-focused, and a confirm button that repeats the action. Focus stays inside and goes back to where it was. Escape and a
-click beside it cancel, unless it is busy.
+A box in the view: plain (something is done), with an amber edge (part of it is open) or with a red edge (it failed). It
+says what happened and what to do next, goes with the next action, and errors can be copied. There are no toasts.
 
-### Badge
+### Other programs
 
-A pill with a thin line and no fill. Only Conflicts has one: Running (`WARNING`) and Not running (`TEXT_MUTED`).
+Three groups: what interferes, what else runs, what does not run. "Interferes" means that it lights the same devices, runs
+or is a lighting suite that starts with Windows, can be closed, and nobody switched "Warn about it" off. The one button
+closes all of them and keeps them from starting with Windows, with at most one question from Windows. Single ones can be
+closed too. A row unfolds to what was found and how it starts. What was done is one sentence; what failed is named step
+by step.
 
-### Empty state, notice, toast
+## States of a device
 
-- An empty page says in one or two sentences why and what to do, with at most one button. No picture.
-- A notice is a box on the page: plain, with an amber edge (part of something failed) or with a red edge (an action
-  failed). It says what happened and what to do next, and goes with the next action. Its text can be selected.
-- A toast (bottom right, five seconds, one at a time) is only for releases whose result is not visible where the user
-  acted (ADR #36): "Device released" after hiding a driven device, "N devices released" after Release all. Never for
-  errors.
+- **On:** CaseControl gives it its colours.
+- **Off:** brightness 0, or everything it shows is black. The switch is off; the colours stay.
+- **Released:** it shows its own light, by name when that can be read. Any change takes it back.
+- **Left alone:** CaseControl does not touch it, whatever is done with everything else. It stands in the fold below the
+  list; its switch takes it back. In the code this is "hidden" (ADR #26).
+- **Out of order:** CaseControl stopped talking to it after errors. Its row has the warning icon; chosen, it says why and
+  what to do.
 
-### Conflicts list
+## Words
 
-One table for all groups, so the columns line up (ADR #43): status, name, affected devices, secondary actions, and last
-End process / Stop service. What runs is grouped by severity, what does not run stands in one group at the end. Rows
-are at least 72 px high with a line between them. A row unfolds to what was found; open rows stay open across a scan.
-The result of an action shows under its row. Several targets with the same name are told apart by their process id.
-
-### LED and key preview
-
-The focus of the app (ADR #15): the most room and the fewest decorations.
-
-- **Shapes:** rows of LEDs are round dots, a matrix is a grid of keys, a zone that lights as one is a rectangle. They
-  grow with the stage (ADR #28) up to 28 px for dots and 160 x 80 px for single zones; on Lighting dots are 12 to 20 px
-  and keys up to 28 px. Every row and zone is centred. Edges lie on whole device pixels.
-- **Colour:** exactly what the device shows, without a transition. Off is `LED_OFF`; the thin line around every LED keeps
-  it visible.
-- **Unknown colours** (a released device that cannot say what it shows) are dashed outlines without a fill. Never draw
-  white or black for a colour that is not known.
-- **Selection:** a white outline with a gap. Click selects, dragging sweeps several, Ctrl adds; a zone's name selects
-  the zone. Nothing selected means the whole device.
-- **Hidden zones** (Show hidden on) are at 45 % opacity with the hidden icon next to the name and cannot be selected.
-- No labels, glows, reflections or device photos in the stage.
-
-### Colour picker
-
-A row of quick colours, and behind the last circle (eyedropper icon, "Custom colour") a free picker: saturation and
-value, hue, hex (ADR #20, #37). Arrow keys move by 2 %, with Shift by 10 %. The circle only folds the free picker out;
-it does not sample the screen. The fallback colour in the Lighting toolbar is a circle that opens the same picker.
-
-## Device states
-
-- **Released** (the device shows its own lighting): the item's line and the mode menu name its own mode when it can be
-  read ("Own lighting (Rainbow wave)", else "Own lighting"). Every control stays usable and takes the device over.
-- **Off** (ADR #35): brightness 0 turns the lights off; the device stays Active.
-- **Take over all / Release all** (ADR #41): one button. It reads "Take over all" while a released, visible device can
-  still be taken over, else "Release all". A running action keeps its label, and the button the width of its longest
-  label. Take over all uses for every device its last setting, else its own mode as read back, else the fallback colour
-  (ADR #36).
-- **Fallback colour** (ADR #37): only feeds later takeovers; changing it does not repaint a device. The "?" beside it
-  explains it.
-- **Rescan:** while it runs the toolbar is disabled (not the "?") and the devices are at 50 % opacity and do not react.
-
-## Copy and filler
-
-- **No dot separators.** Never join facts with "·" (or "•", "|"). Show a secondary fact on its own line, as a row of
-  a key-value list, or drop it.
-- **No restating helper text.** No subtitle, hint or note that repeats what the title, the label or the visible
-  state already says. Keep a hint only when it adds a fact the control does not show (a range, a side effect, a
-  permission prompt, a non-obvious gesture).
-- **No confirmation notices for visible state.** The two release toasts (ADR #36) are the owner's exception.
-- **No decorative bits.** No duplicate labels, ornaments or filler lines; controls that belong together sit in one
-  row.
-- English, sentence case, verbs on buttons, no exclamation marks.
-
-## Text selection
-
-Text is not selectable, except where people copy it into a search or a bug report (ADR #32): fields, notices of errors
-and other failure texts, device ids, and the evidence of a conflict (names, paths, commands). Those use `Ui::text_select`.
+- English, sentence case, verbs on buttons, no exclamation marks. British spelling ("colour").
+- **No dot separators.** Never join facts with "·", "•" or "|". Put a second fact on its own line, or drop it.
+- No restating helper text. Keep a hint only when it adds a fact the control does not show (a permission prompt, a side
+  effect).
+- Text is not selectable, except where people copy it into a search or a bug report (ADR #32): fields, errors, device ids,
+  and the evidence about a program. Those use `Ui::text_select`.
 
 ## Accessibility
 
@@ -300,65 +241,46 @@ Contrast, WCAG 2.x:
 
 | Foreground | on `BG` | on `SURFACE` | on `RAISED` | Target |
 |---|---|---|---|---|
-| `TEXT` `#e8e8e8` | 15.04 | 14.20 | 12.98 | 4.5 text |
-| `TEXT_MUTED` `#a0a0a0` | 7.04 | 6.66 | 6.08 | 4.5 text |
-| `TEXT_FAINT` `#8a8a8a` | 5.34 | 5.04 | 4.61 | 4.5 text |
-| `TEXT_DISABLED` `#6e6e6e` | 3.61 | 3.41 | 3.12 | exempt (disabled); 3.0 as the edge of a switch |
-| `DANGER` `#f07178` | 6.44 | 6.08 | 5.56 | 4.5 text |
-| `WARNING` `#d4a54a` | 8.14 | 7.69 | 7.03 | 4.5 text |
-| `BORDER_STRONG` `#3d3d3d` around fields | 1.70 | 1.60 | 1.46 | 3.0 control edge, **waived** (ADR #30) |
-| `BORDER` `#2f2f2f` | 1.38 | 1.30 | 1.19 | decorative only |
+| `TEXT` | 15.60 | 14.56 | 13.59 | 4.5 text |
+| `TEXT_MUTED` | 6.98 | 6.52 | 6.08 | 4.5 text |
+| `TEXT_FAINT` | 5.29 | 4.94 | 4.61 | 4.5 text |
+| `TEXT_DISABLED` | 3.58 | 3.34 | 3.12 | exempt (disabled); 3.0 as the edge of a switch |
+| `DANGER` | 6.38 | 5.96 | 5.56 | 4.5 text |
+| `WARNING` | 8.47 | 7.90 | 7.38 | 4.5 text |
+| `BORDER_STRONG`, `BORDER` | 1.56, 1.21 | 1.45, 1.13 | 1.36, 1.05 | decorative; fields are marked by their fill (ADR #30) |
 
-- **Focus:** a 2 px `FOCUS` ring at 2 px distance around every control while the keyboard is used.
-- **Keyboard:** everything works without a mouse, in reading order. Menus open with Shift+F10 or the Menu key. Single
-  LEDs cannot be selected by keyboard yet; zones can, through their names.
-- **Targets** are at least 24 x 24 px; controls are 28 or 36 px.
-- **Screen readers** get every box with a name or a text, with its role, state and value, through Windows' UI
-  Automation (`crates/cc-ui/src/a11y.rs`). Status is a word there, not only a colour or shape. The tests click controls
-  by the same names, so a control without a name cannot be tested.
+- **Focus:** a 2 px `FOCUS` ring around every control while the keyboard is used.
+- **Keyboard:** everything works without a mouse, in reading order. Menus open with Shift+F10 or the Menu key, Ctrl+Z is
+  Undo. Single LEDs cannot be selected by keyboard yet; zones can, through their names.
+- **Targets** are at least 24 x 24 px; the quick colours look smaller than what can be clicked.
+- **Screen readers** get every box with a name or a text, with its role, state and value, through Windows' UI Automation
+  (`crates/cc-ui/src/a11y.rs`). The controls inside a row that is one itself are told after it. The tests click controls by
+  the same names, so a control without a name cannot be tested.
 
-## Native details
+## How to change something
 
-What the native interface does differently from the web version up to 0.1.4 (ADR #49):
-
-- Nothing fades: a control changes at once instead of within 120 ms (amends decision 10).
-- The window appears at once, without Windows' fade-in.
-- The scroll bar is a slim thumb over the page's edge, there only while something scrolls out of sight.
-- The wheel scrolls 100 px per notch at once, without smoothing.
-- The text cursor blinks for five seconds after the last key and then stays on, so an open field costs nothing.
-- Emoji in a profile name are drawn in one colour.
-
-## How to add a control
-
-1. **Look first.** Can an existing control or a new variant of one do it? A variant beats a new control.
-2. **Put it in `widgets.rs`**, named for what it is, with the fewest inputs the pages need. Its name for screen readers
-   is a required input.
-3. **Use the tokens only.** A new token needs a row in the tables above.
-4. **Cover the states**, and look at it at 860 x 560 and at 100, 125 and 200 % scale (`CASECONTROL_SCALE`, see
-   `.claude/skills/verify/SKILL.md`).
-5. **Describe it here** if there is a rule the code does not show.
-6. **Replace the copies** in the same change.
+1. **Look first.** Can an existing control or a variant of one do it? A variant beats a new control.
+2. **A new control** goes into `widgets.rs`, named for what it is, with the fewest inputs the views need. Its name for
+   screen readers is a required input.
+3. **Use the tokens only.** A new token needs a row in the table above.
+4. **Look at it** with 100, 125 and 200 % scale (`CASECONTROL_SCALE`) and in the real panel, see
+   `.claude/skills/verify/SKILL.md`.
+5. **Describe it here** if there is a rule the code does not show, and remove what it replaces in the same change.
 
 ## Decisions
 
-Taken by the owner on 2026-11-16 and recorded as ADR 0001 #30 (amends #23).
+Taken by the owner; the numbers are those of ADR 0001.
 
-| # | Topic | Decision |
-|---|---|---|
-| 1 | Grey values | Neutral greys without a tint (the ramp above). |
-| 2 | Text levels | Text, muted, faint, plus disabled. |
-| 3 | Field borders | Subtle border plus a lighter fill; accepted below the WCAG 3:1 control-edge target; focus shows a white border and the focus ring. |
-| 4 | Status and danger | Muted red `#f07178` for Faulted, errors and danger; muted amber `#d4a54a` for warnings such as a running conflict. The only non-grey UI colours; text and thin lines, never fills. |
-| 5 | Danger button | Like secondary with red text; also the confirm button in danger dialogs. |
-| 6 | Radius | 6 / 10 / 18. |
-| 7 | Type | 13 / 15 / 18 / 28, Segoe UI Variable. |
-| 8 | Control height | 36 px (`sm` 28 px). |
-| 9 | Spacing names | Index = multiple of 4 px. |
-| 10 | Motion | 120 ms on UI colours, no transition on LEDs. Amended by ADR #49: no transitions. |
-| 11 | Preview stage | `--surface` card. Amended by ADR #45: no card, the preview sits on the page background. |
-| 12 | Number field out of range | Clamp on commit, range hint stays visible. |
-| 13 | Settings controls | Toggle switches, label left, switch right. |
-| 14 | Page widths | Text pages 760 px, device pages fluid to 1440 px. |
-| 15 | Component approach | Native elements styled globally, Vue components where there is structure or state. Amended by ADR #49: the controls of `cc-ui`. |
-| 16 | Overlay shadow | One soft shadow for menus and dialogs. |
-| 17 | Title bar | 32 px high, 46 px Segoe Fluent glyph buttons. Amended by ADR #43: Lucide icons. |
+| # | Decision that holds |
+|---|---|
+| 19, 22 | Colours down to single LEDs; click, sweep and Ctrl select them. |
+| 21 | Changes go out live, without a button to apply them. |
+| 23, 30 | Greys without a tint; muted red and amber are the only other colours of the interface, as text and thin lines. |
+| 32 | Text can be selected only where people copy it. |
+| 35 | Brightness 0 is off. |
+| 36, 37 | A device nothing is known about gets a colour from the settings. |
+| 40 | One profile is always active, and every change is saved into it. |
+| 41 | White lamps have a level each. |
+| 43 | Lucide icons. |
+| 49 | No transitions; nothing runs while nothing happens. |
+| 50 | A panel next to the clock instead of a window. |

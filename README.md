@@ -1,8 +1,9 @@
 # CaseControl
 
 A native Windows app that detects RGB-capable PC hardware and sets its colours, shows which other software competes
-for the same devices, and coexists with FanControl. One small Rust program with its own Win32 interface: it is on screen
-at once, and while nothing happens it uses nothing. No ads, no telemetry, no kernel driver, no admin rights; the only
+for the same devices, and coexists with FanControl. It lives next to the clock: a click on its icon opens a small panel
+with everything in it. One small Rust program with its own Win32 interface: it is on screen at once, and while nothing
+happens it uses nothing. No ads, no telemetry, no kernel driver, no admin rights; the only
 network access is the signed auto-update from GitHub releases.
 
 `docs/architecture.md` describes how it works, `docs/decisions/0001-project-decisions.md` what was decided and why, and
