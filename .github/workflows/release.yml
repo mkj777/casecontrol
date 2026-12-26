@@ -11,8 +11,12 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
-  # Fails fast when the tag does not match the version in tauri.conf.json, the workspace Cargo.toml and package.json.
+  # Fails fast when the tag does not match the version in the workspace Cargo.toml.
   version:
     runs-on: ubuntu-latest
     permissions:
@@ -22,18 +26,15 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Check tag against app versions
+      - name: Check tag against the app's version
         env:
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          want="${TAG#v}"
-          conf=$(jq -r .version apps/desktop/src-tauri/tauri.conf.json)
-          pkg=$(jq -r .version apps/desktop/package.json)
-          cargo=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
-          echo "tag=$want tauri.conf.json=$conf Cargo.toml=$cargo package.json=$pkg"
-          if [ "$conf" != "$want" ] || [ "$cargo" != "$want" ] || [ "$pkg" != "$want" ]; then
-            echo "::error::tag $TAG does not match the app versions (tauri.conf.json $conf, Cargo.toml $cargo, package.json $pkg)"
+          version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
+          echo "tag=$TAG Cargo.toml=$version"
+          if [ "$TAG" != "v$version" ]; then
+            echo "::error::tag $TAG does not match the version in Cargo.toml ($version)"
             exit 1
           fi
 
@@ -53,67 +54,57 @@ jobs:
     concurrency:
       group: publish-${{ github.ref }}
       cancel-in-progress: false
+    env:
+      TAG: ${{ github.ref_name }}
+      REPO: ${{ github.repository }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      # Release notes = the annotated tag's message (falls back to a one-liner for a lightweight tag).
-      - name: Read tag message
-        id: notes
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
-          REPO: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          ref=$(gh api "repos/$REPO/git/ref/tags/$TAG")
-          if [ "$(jq -r .object.type <<<"$ref")" = "tag" ]; then
-            body=$(gh api "repos/$REPO/git/tags/$(jq -r .object.sha <<<"$ref")" --jq .message | sed '/-----BEGIN PGP SIGNATURE-----/,$d')
-          else
-            body="CaseControl $TAG"
-          fi
-          delimiter="EOF_$(openssl rand -hex 16)"
-          { echo "body<<$delimiter"; echo "$body"; echo "$delimiter"; } >> "$GITHUB_OUTPUT"
-
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-        with:
-          package_json_file: apps/desktop/package.json
-
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 24
-          cache: pnpm
-          cache-dependency-path: apps/desktop/pnpm-lock.yaml
-
+      # No cache here: a release is built from a clean state.
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable branch, pinned 2026-11-06
         with:
           toolchain: stable
 
-      # No cache here: a release is built from a clean state.
+      # Only signs. The app has nothing of Tauri any more, but its updates keep the key and the form of the signatures.
+      - uses: taiki-e/install-action@3a3daafd3b7f23b8f65d9f5ba2db203fb59b79e2 # v2.90.2
+        with:
+          tool: tauri-cli@2.12.4
 
-      - name: Install frontend dependencies
-        working-directory: apps/desktop
-        run: pnpm install --frozen-lockfile
+      - name: Build the installer
+        run: bash scripts/installer.sh
 
-      # Runs `pnpm tauri build` (which runs `pnpm build` first), signs the updater artifacts with the key from the
-      # secrets, creates the release for this tag (published, not a draft) and uploads the NSIS installer, its .sig
-      # and latest.json (the updater endpoint).
-      - uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # v1.0.0
+      # Installed apps take only what this key signed, and only with the version in the signature.
+      - name: Sign it
         env:
-          GITHUB_TOKEN: ${{ github.token }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        with:
-          projectPath: apps/desktop
-          tauriScript: pnpm tauri
-          tagName: ${{ github.ref_name }}
-          releaseName: CaseControl ${{ github.ref_name }}
-          releaseBody: ${{ steps.notes.outputs.body }}
-          releaseDraft: false
-          prerelease: false
-          uploadUpdaterJson: true
-          updaterJsonPreferNsis: true
-          uploadUpdaterSignatures: true
-          retryAttempts: 1
+        run: cargo tauri signer sign --app-version "${TAG#v}" "target/release/CaseControl_${TAG#v}_x64-setup.exe"
+
+      # The notes are the annotated tag's message (a one-liner for a lightweight tag). latest.json is what installed
+      # apps ask for. The release stays a draft until all three files are up.
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd target/release
+          setup="CaseControl_${TAG#v}_x64-setup.exe"
+          tag=$(gh api "repos/$REPO/git/ref/tags/$TAG" --jq '.object | select(.type == "tag") | .sha')
+          if [ -n "$tag" ]; then
+            gh api "repos/$REPO/git/tags/$tag" --jq .message | sed '/-----BEGIN PGP SIGNATURE-----/,$d' > notes.md
+          else
+            echo "CaseControl $TAG" > notes.md
+          fi
+          jq --null-input \
+            --arg version "${TAG#v}" \
+            --rawfile notes notes.md \
+            --arg date "$(date --utc +%Y-%m-%dT%H:%M:%SZ)" \
+            --rawfile signature "$setup.sig" \
+            --arg url "https://github.com/$REPO/releases/download/$TAG/$setup" \
+            '{signature: ($signature | gsub("\\s"; "")), url: $url} as $setup
+              | {version: $version, notes: ($notes | gsub("\r"; "") | sub("\\s+$"; "")), pub_date: $date,
+                 platforms: {"windows-x86_64": $setup, "windows-x86_64-nsis": $setup}}' > latest.json
+          gh release create "$TAG" --repo "$REPO" --verify-tag --title "CaseControl $TAG" --notes-file notes.md \
+            "$setup" "$setup.sig" latest.json
