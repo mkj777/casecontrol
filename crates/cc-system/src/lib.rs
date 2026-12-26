@@ -8,7 +8,9 @@
 //!   ([`delete_ours`]), and inspect ([`task_state`], including a disabled task).
 //!   `WindowsTaskStore` talks to the Task Scheduler through COM (`ITaskService`); [`MemoryTaskStore`] is the fake.
 //! - [`session_end`]: telling a Windows sign-out, shutdown / restart and a Restart Manager close apart from a normal
-//!   quit, by subclassing the app's windows and recording the `WM_QUERYENDSESSION` / `WM_ENDSESSION` flags.
+//!   quit, from the `WM_QUERYENDSESSION` / `WM_ENDSESSION` flags the app's window records.
+//! - [`instance`]: one running app per user; a second start hands its command line to the first.
+//! - [`http`]: one HTTPS GET through WinHTTP, for the updater.
 //! - [`lock`]: a `Global\` named mutex per user SID ([`DeviceLock`]) so the start-up instance (session 0) and the
 //!   signed-in instance never drive devices at the same time, and a per-user yield event ([`YieldSignal`]) with
 //!   which the signed-in instance asks the start-up instance to finish now.
@@ -18,7 +20,7 @@
 //!   evaluation in [`acl::check_object`].
 //!
 //! What it deliberately does not do:
-//! - No `schtasks.exe`, no shell, no `std::process::Command`, no network.
+//! - No `schtasks.exe`, no shell, no `std::process::Command`; no network except the one address [`http::get`] is given.
 //! - Never registers a task for SYSTEM, a service account, with highest privileges or with a stored password.
 //! - No registry writes; the registry is only read (`ProfileList`).
 //! - It does not decide policy (when to create or remove a task, what to do at session end): the desktop app and
@@ -28,7 +30,9 @@
 //! [`Error::Unsupported`] so the workspace still builds and the pure logic is tested everywhere.
 
 pub mod acl;
+pub mod http;
 pub mod identity;
+pub mod instance;
 pub mod lock;
 pub mod session_end;
 #[cfg(windows)]
