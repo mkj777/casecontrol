@@ -22,7 +22,7 @@ use crate::lighting::{self, FULL, Levels, Output, Want, mask_hidden_zones};
 use crate::resume::ResumeRuntime;
 use crate::view::{
     ApplyFailure, ApplyReport, DetectFailure, DeviceStatus, DeviceView, LightingView, PersistEntry,
-    PersistReport, PersistResult, ReleaseReport, ShutdownMode, SkipReason, Takeover,
+    PersistReport, PersistResult, ReleaseReport, ShutdownMode, SkipReason, Snapshot, Takeover, Was,
 };
 use crate::worker::{Command, FrameSlot, Reply, Timing, Worker};
 
@@ -192,6 +192,14 @@ impl Slot {
                 colors: self.colors.clone(),
             }),
             Want::Mode(state) => Some(DeviceSetting::Mode { state: state.clone() }),
+        }
+    }
+
+    /// What it is set to now, also when that has not gone out yet, for [`Shared::restore`].
+    fn was(&self) -> Was {
+        Was {
+            setting: self.wanted_setting().or_else(|| self.setting.clone()),
+            driven: self.is_driven(),
         }
     }
 
@@ -1255,11 +1263,6 @@ impl Shared {
             let output = slot.output(levels).ok_or_else(|| {
                 EngineError::InvalidArgument("the device is not driven; there is nothing to save".into())
             })?;
-            if !matches!(output.out, lighting::Out::Mode(_)) {
-                return Err(EngineError::InvalidArgument(
-                    "only a hardware mode can be saved by hand; the device shows direct colours".into(),
-                ));
-            }
             lighting::persist_look(
                 &slot.description,
                 st.dark_zones.get(id),
@@ -1473,6 +1476,60 @@ impl Shared {
             DeviceSetting::Direct { colors } => self.set_direct(id, colors),
             DeviceSetting::Mode { state } => self.set_mode(id, state),
         }
+    }
+
+    /// See [`EngineHandle::snapshot`].
+    fn snapshot(&self) -> Snapshot {
+        let st = self.state.lock();
+        let known = st.devices.iter().filter(|(id, _)| !st.excluded.contains(*id));
+        Snapshot {
+            devices: known.map(|(id, slot)| (id.clone(), slot.was())).collect(),
+            brightness: st.brightness.clone(),
+            master: st.master,
+        }
+    }
+
+    /// See [`EngineHandle::restore`].
+    fn restore(&self, to: &Snapshot) -> ApplyReport {
+        let mut report = ApplyReport::default();
+        if self.is_closed() {
+            return report;
+        }
+        let changed: Vec<_> = {
+            let mut st = self.state.lock();
+            let before: Vec<_> = st.devices.keys().map(|id| (id.clone(), st.levels(id))).collect();
+            st.master = to.master;
+            st.brightness.clone_from(&to.brightness);
+            for (id, levels) in before {
+                if st.levels(&id) != levels {
+                    self.refresh_locked(&mut st, Some(&id));
+                }
+            }
+            let differs = |id: &DeviceId, was: &Was| {
+                let slot = st.devices.get(id).filter(|s| !s.is_faulted());
+                !st.excluded.contains(id) && slot.is_some_and(|s| s.was() != *was)
+            };
+            to.devices.iter().filter(|(id, was)| differs(id, was)).collect()
+        };
+        for (id, was) in changed {
+            let done = match &was.setting {
+                Some(setting) if was.driven => self.apply_one(id, setting.clone()),
+                // the release is over when it returns, so nothing older sets what the device is remembered with
+                setting => self.release(id).map(|()| {
+                    if let Some(slot) = self.state.lock().devices.get_mut(id) {
+                        slot.setting.clone_from(setting);
+                    }
+                }),
+            };
+            match done {
+                Ok(()) => report.applied.push(id.clone()),
+                Err(e) => report.failed.push(ApplyFailure {
+                    id: id.clone(),
+                    error: e.to_string(),
+                }),
+            }
+        }
+        report
     }
 
     /// Stops a removed slot's worker within `timeout`; with `release`, the worker releases the device first if it
@@ -2178,11 +2235,11 @@ impl EngineHandle {
         self.shared().resize_zone(id, zone, len)
     }
 
-    /// Saves the hardware mode the device is driven with (at the current brightness) to its own memory; waits for
-    /// the device. Only on explicit user request. It goes through the same machinery as
-    /// [`persist_all`](Self::persist_all): the backup of the original saved state is stored first, the driver's
+    /// Saves what the device is driven with (at the current brightness) to its own memory; waits for the device. Only
+    /// on explicit user request. It goes through the same machinery as [`persist_all`](Self::persist_all): direct
+    /// colours are saved as one colour per zone, the backup of the original saved state is stored first, the driver's
     /// gates and verification apply, the daily cap counts it and the fingerprint is updated. Refused while the device
-    /// shows direct colours or is not driven ([`EngineError::InvalidArgument`]), for a driver that cannot save
+    /// is not driven ([`EngineError::InvalidArgument`]), for a driver that cannot save
     /// ([`EngineError::Device`] with `Unsupported`), and when the save did not happen ([`EngineError::NotSaved`]: no
     /// backup, daily cap, device-memory writes off, a refused gate). [`EngineError::Timeout`]: no answer in time; the
     /// save may still complete.
@@ -2256,6 +2313,20 @@ impl EngineHandle {
                     .map(|set| (id.clone(), set))
             })
             .collect()
+    }
+
+    /// What every connected device that is not excluded is set to, and every brightness, to go back to it with
+    /// [`restore`](Self::restore).
+    pub fn snapshot(&self) -> Snapshot {
+        self.shared().snapshot()
+    }
+
+    /// Goes back to `to`: brightness first, then every device that is set to something else than it was. A device the
+    /// engine did not drive then is released and remembered with the setting it had, or with none. Devices that came
+    /// since, or are excluded or faulted now, are left alone, and settings that wait for absent devices go on
+    /// waiting. The report lists the devices that were changed. Waits for the devices.
+    pub fn restore(&self, to: &Snapshot) -> ApplyReport {
+        self.shared().restore(to)
     }
 
     /// Sets device `id`'s brightness in percent (clamped to 100) and sends the device at the new level (ADR 0001

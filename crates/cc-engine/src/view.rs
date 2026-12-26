@@ -1,5 +1,6 @@
 //! Read-only snapshots the engine hands out: device views, apply reports, detection failures.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use cc_config::DeviceSetting;
@@ -62,6 +63,36 @@ pub struct Takeover {
 pub struct LightingView {
     /// Master brightness in percent.
     pub master_brightness: u8,
+}
+
+/// What the devices were set to at one moment, to go back to it
+/// ([`EngineHandle::snapshot`](crate::EngineHandle::snapshot), [`EngineHandle::restore`](crate::EngineHandle::restore)).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Snapshot {
+    /// The devices that were connected and not excluded.
+    pub(crate) devices: BTreeMap<DeviceId, Was>,
+    pub(crate) brightness: BTreeMap<DeviceId, u8>,
+    pub(crate) master: u8,
+}
+
+/// What one device was set to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Was {
+    pub setting: Option<DeviceSetting>,
+    /// The engine drove it.
+    pub driven: bool,
+}
+
+impl Snapshot {
+    /// The master brightness in percent.
+    pub fn master_brightness(&self) -> u8 {
+        self.master
+    }
+
+    /// Whether the device was connected and had never been set to anything.
+    pub fn was_unset(&self, id: &DeviceId) -> bool {
+        self.devices.get(id).is_some_and(|was| was.setting.is_none())
+    }
 }
 
 /// One device a backend found but could not bring up.

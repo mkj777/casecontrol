@@ -86,5 +86,5 @@ pub use error::EngineError;
 pub use lighting::mask_hidden_zones;
 pub use view::{
     ApplyFailure, ApplyReport, DetectFailure, DeviceStatus, DeviceView, LightingView, PersistEntry,
-    PersistReport, PersistResult, ReleaseReport, ShutdownMode, SkipReason, Takeover,
+    PersistReport, PersistResult, ReleaseReport, ShutdownMode, SkipReason, Snapshot, Takeover,
 };

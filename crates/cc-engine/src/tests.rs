@@ -3049,6 +3049,75 @@ fn apply_replacing_resets_unlisted_devices_to_their_own_mode_or_the_default_colo
     assert_eq!(e.current_settings().get(&id(1)), Some(&blue));
 }
 
+#[test]
+fn restore_goes_back_to_a_snapshot_and_touches_only_what_changed() {
+    let log = Log::default();
+    let b = FakeBackend::new(
+        "f",
+        vec![
+            spec(id(1), "A", DeviceKind::Light),
+            with_effects(spec(id(2), "B", DeviceKind::Light), true),
+            spec(id(3), "C", DeviceKind::Light),
+            spec(id(4), "D", DeviceKind::Light),
+            spec(id(5), "E", DeviceKind::Light),
+        ],
+        &log,
+    );
+    let plugged = Arc::clone(&b.plugged);
+    let e = engine(60, vec![Box::new(b)]);
+    let waiting = DeviceSetting::Direct {
+        colors: vec![BLUE; 7],
+    };
+    e.apply(&BTreeMap::from([(id(9), waiting)]));
+    // 1 shows red, 2 an effect, 3 was never set, 4 was released, 5 is excluded
+    drive(&e, &log, 1);
+    e.set_mode(&id(2), wave()).unwrap();
+    drive(&e, &log, 4);
+    e.release(&id(4)).unwrap();
+    e.set_excluded(HashSet::from([id(5)]));
+    e.set_device_brightness(&id(1), 50).unwrap();
+    let half = vec![Rgb::new(0x80, 0, 0); 7];
+    assert!(shows(&log, 1, &half));
+    let before = e.snapshot();
+    assert_eq!(before.master_brightness(), 100);
+    assert!(before.was_unset(&id(3)));
+    assert!(!before.was_unset(&id(4)) && !before.was_unset(&id(5)));
+
+    e.set_direct(&id(1), vec![GREEN; 7]).unwrap();
+    e.set_device_brightness(&id(1), 100).unwrap();
+    drive(&e, &log, 3);
+    e.set_direct(&id(4), vec![GREEN; 7]).unwrap();
+    assert!(shows(&log, 1, &[GREEN; 7]) && shows(&log, 4, &[GREEN; 7]));
+    let calls = modes(&log, 2).len();
+    let report = e.restore(&before);
+    assert_eq!(report.applied, [id(1), id(3), id(4)]);
+    assert!(report.failed.is_empty());
+    assert!(shows(&log, 1, &half));
+    assert_eq!(e.snapshot(), before);
+    for n in [3, 4] {
+        assert_eq!(e.device(&id(n)).unwrap().status, DeviceStatus::Released);
+    }
+    assert_eq!(
+        modes(&log, 2).len(),
+        calls,
+        "an effect that did not change goes on"
+    );
+
+    // Brightness alone: the colours stay where they are. An excluded device is never touched.
+    e.set_master_brightness(0);
+    assert!(shows(&log, 1, &[Rgb::BLACK; 7]));
+    e.restore(&before);
+    assert!(shows(&log, 1, &half));
+    assert_eq!(e.snapshot(), before);
+    assert!(calls_since(&log, 5, 0).is_empty());
+    assert!(e.restore(&before).applied.is_empty(), "nothing to go back to");
+
+    // What waits for a device that is not there still waits.
+    plugged.lock().push(spec(id(9), "F", DeviceKind::Light));
+    e.rescan();
+    assert!(shows(&log, 9, &[BLUE; 7]));
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // Shutdown that keeps the colours, early apply, save to devices (ADR 0001 #42)
 
@@ -3479,12 +3548,7 @@ fn manual_save_goes_through_the_persist_machinery() {
     let day = crate::engine::today();
     let log = Log::default();
     let (_files, e) = saving_engine("manual", vec![saving(1)], &log);
-    // Not driven, then driven with direct colours: nothing to save by hand.
-    assert!(matches!(
-        e.save_to_hardware(&id(1)),
-        Err(EngineError::InvalidArgument(_))
-    ));
-    drive(&e, &log, 1);
+    // Not driven: nothing to save.
     assert!(matches!(
         e.save_to_hardware(&id(1)),
         Err(EngineError::InvalidArgument(_))
@@ -3510,6 +3574,11 @@ fn manual_save_goes_through_the_persist_machinery() {
     assert_eq!(entries(&log, "persist Mode").len(), 1);
     assert_eq!(entries(&log, "persist unchanged").len(), 1);
     assert_eq!(e.hardware_state().saved_writes(&id(1), day), 1);
+    // Direct colours: one per zone, as when they are saved by themselves.
+    drive(&e, &log, 1);
+    assert_eq!(e.save_to_hardware(&id(1)), Ok(()));
+    assert_eq!(entries(&log, "persist Zones").len(), 1);
+    assert_eq!(e.hardware_state().saved_writes(&id(1), day), 2);
 
     // Without a durable state: not saved.
     let log = Log::default();
