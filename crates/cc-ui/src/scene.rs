@@ -35,10 +35,10 @@ pub enum Step {
     Icon(Rc<Mask>, i32, i32, Color),
     /// A picture with its top left corner.
     Image(Rc<Image>, i32, i32),
-    /// Saturation from left to right and brightness from bottom to top, for a hue in degrees.
-    Shades(IRect, f32, f32),
-    /// All hues from left to right.
-    Hues(IRect, f32),
+    /// The disc of all hues and saturations with its opacity.
+    Disc(IRect, f32),
+    /// Colours side by side with the corner radius; soft ones run into each other.
+    Band(IRect, f32, Rc<[Color]>, bool),
 }
 
 #[derive(Debug)]
@@ -80,16 +80,17 @@ impl Step {
             }
             Self::Icon(m, x, y, c) => mix(mix(mix(4, Rc::as_ptr(m) as u64), pair(*x, *y)), u64::from(c.0)),
             Self::Image(i, x, y) => mix(mix(5, Rc::as_ptr(i) as u64), pair(*x, *y)),
-            Self::Shades(r, radius, hue) => {
-                mix(rect(6, r), pair(radius.to_bits() as i32, hue.to_bits() as i32))
+            Self::Disc(r, fade) => mix(rect(6, r), u64::from(fade.to_bits())),
+            Self::Band(r, radius, colors, soft) => {
+                let h = mix(rect(7, r), pair(radius.to_bits() as i32, i32::from(*soft)));
+                colors.iter().fold(h, |h, c| mix(h, u64::from(c.0)))
             }
-            Self::Hues(r, radius) => mix(rect(7, r), u64::from(radius.to_bits())),
         }
     }
 
     fn bounds(&self, scale: f32) -> IRect {
         match self {
-            Self::Shape(r, _) | Self::Shades(r, ..) | Self::Hues(r, _) => *r,
+            Self::Shape(r, _) | Self::Disc(r, _) | Self::Band(r, ..) => *r,
             Self::Shadow(r, dy, sigma, _) => {
                 let reach = (sigma * 2.6).ceil() as i32;
                 r.union(IRect::new(r.l, r.t + dy, r.r, r.b + dy)).grow(reach)
@@ -111,14 +112,51 @@ impl Step {
     }
 }
 
-/// The pure colour of a hue in degrees.
-pub fn hue_color(hue: f32) -> Color {
-    let h = hue.rem_euclid(360.0) / 60.0;
+/// How far from the middle of the colour disc the full saturation is reached, as a part of its radius. The rim beyond
+/// it is pure, so that a pure colour is easy to hit.
+pub const DISC_FULL: f32 = 0.92;
+
+/// The colour at a point of the disc, from -1 to 1 to the right and down: white in the middle, red at the right, the
+/// hues against the clock.
+fn disc_color(x: f32, y: f32) -> Color {
+    use std::f32::consts::{FRAC_PI_2, PI, TAU};
+    // the angle by a polynomial, good to a thousandth of a turn: this is asked for every pixel
+    let (ax, ay) = (x.abs(), y.abs());
+    let a = ax.min(ay) / ax.max(ay).max(1e-6);
+    let s = a * a;
+    let mut angle = ((-0.046_496_47 * s + 0.159_314_22) * s - 0.327_622_76) * s * a + a;
+    if ay > ax {
+        angle = FRAC_PI_2 - angle;
+    }
+    if x < 0.0 {
+        angle = PI - angle;
+    }
+    if y > 0.0 {
+        angle = TAU - angle;
+    }
+    let (h, full) = (angle * 3.0 / PI, ((x * x + y * y).sqrt() / DISC_FULL).min(1.0));
     let ch = |n: f32| {
         let k = (n + h) % 6.0;
-        ((1.0 - k.min(4.0 - k).clamp(0.0, 1.0)) * 255.0).round() as u8
+        ((1.0 - full * k.min(4.0 - k).clamp(0.0, 1.0)) * 255.0 + 0.5) as u8
     };
     Color::from_rgb(ch(5.0), ch(3.0), ch(1.0))
+}
+
+/// The colour of every column of a band `w` pixels wide.
+fn columns(colors: &[Color], soft: bool, w: i32) -> Vec<Color> {
+    let (n, w) = (colors.len(), w.max(1) as f32);
+    let at = |x: f32| {
+        let t = x / w * n as f32;
+        if soft {
+            // the first and the last colour have room of their own at the ends
+            let t = (t - 0.5).clamp(0.0, (n - 1) as f32);
+            let i = t as usize;
+            colors[i].mix(colors[(i + 1).min(n - 1)], t.fract())
+        } else {
+            colors[(t as usize).min(n - 1)]
+        }
+    };
+    (0..w as i32).map(|x| at(x as f32 + 0.5)).collect()
 }
 
 /// The drawing steps of a frame.
@@ -219,11 +257,17 @@ impl Scene {
                 Step::Text(p, x, y, c) => fonts.draw(canvas, p, *x, *y, *c),
                 Step::Icon(m, x, y, c) => canvas.mask(*x, *y, m.side, &m.data, *c),
                 Step::Image(i, x, y) => canvas.image(*x, *y, i.w, &i.px),
-                Step::Shades(r, radius, hue) => {
-                    let (white, black, pure) = (Color::rgb(0xFF_FFFF), Color::rgb(0), hue_color(*hue));
-                    canvas.fill_with(*r, *radius, |s, v| black.mix(white.mix(pure, s), 1.0 - v));
+                Step::Disc(r, fade) => {
+                    let at = |x: f32, y: f32| disc_color(2.0 * x - 1.0, 2.0 * y - 1.0).fade(*fade);
+                    canvas.fill_with(*r, r.w() as f32, at);
                 }
-                Step::Hues(r, radius) => canvas.fill_with(*r, *radius, |x, _| hue_color(x * 359.9)),
+                Step::Band(r, radius, colors, soft) if !colors.is_empty() => {
+                    let columns = columns(colors, *soft, r.w());
+                    let last = columns.len() - 1;
+                    let at = |x: f32, _| columns[((x * last as f32 + 0.5) as usize).min(last)];
+                    canvas.fill_with(*r, *radius, at);
+                }
+                Step::Band(..) => {}
             }
         }
     }
@@ -302,7 +346,15 @@ mod tests {
     }
 
     #[test]
-    fn hues_go_around_the_circle() {
+    fn hues_go_around_the_disc_and_fade_to_white_in_its_middle() {
+        let near = |a: Color, b: u32| {
+            let b = Color::rgb(b);
+            let far = |x: u32, y: u32| x.abs_diff(y) > 3;
+            assert!(
+                !(far(a.r(), b.r()) || far(a.g(), b.g()) || far(a.b(), b.b())),
+                "{a:?} {b:?}"
+            );
+        };
         let want = [
             (0.0, 0xFF_0000),
             (60.0, 0xFF_FF00),
@@ -310,10 +362,38 @@ mod tests {
             (180.0, 0x00_FFFF),
             (240.0, 0x00_00FF),
             (300.0, 0xFF_00FF),
-            (360.0, 0xFF_0000),
+            (359.9, 0xFF_0000),
         ];
         for (hue, rgb) in want {
-            assert_eq!(hue_color(hue), Color::rgb(rgb), "{hue}");
+            let a = f32::to_radians(hue);
+            near(disc_color(a.cos(), -a.sin()), rgb);
+            near(disc_color(a.cos() * DISC_FULL, -a.sin() * DISC_FULL), rgb);
         }
+        near(disc_color(0.0, 0.0), 0xFF_FFFF);
+        near(disc_color(DISC_FULL / 2.0, 0.0), 0xFF_8080);
+    }
+
+    #[test]
+    fn a_band_shows_every_colour_and_soft_ones_run_into_each_other() {
+        let (black, white) = (Color::rgb(0), Color::rgb(0xFF_FFFF));
+        assert_eq!(columns(&[black, white], false, 4), [black, black, white, white]);
+        assert_eq!(columns(&[white], true, 3), [white; 3]);
+        let soft = columns(&[black, white], true, 100);
+        assert_eq!(
+            (soft[0], soft[24], soft[75], soft[99]),
+            (black, black, white, white)
+        );
+        assert!(soft.windows(2).all(|p| p[0].r() <= p[1].r()));
+        assert!((120..=136).contains(&soft[50].r()), "{:?}", soft[50]);
+    }
+
+    #[test]
+    fn a_band_of_other_colours_is_a_change() {
+        let band = |c: u32| {
+            let colors: Rc<[Color]> = [Color::rgb(c), Color::rgb(5)].into();
+            scene(&[Step::Band(IRect::new(0, 0, 40, 10), 3.0, colors, true)])
+        };
+        assert!(band(1).changes(&band(1)).is_empty());
+        assert_eq!(band(1).changes(&band(2)).len(), 1);
     }
 }

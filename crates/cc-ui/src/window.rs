@@ -1,11 +1,11 @@
 //! The window: Win32 messages in, pixels out.
 //!
-//! There is one hidden top-level window for the whole life of the program. It owns the icon in the notification area
-//! and hears about the end of the session. Everything that is needed to draw (fonts, the description, the strip that
-//! is painted) exists only while the window is on screen and goes when it is hidden. There is no picture of the whole
-//! window: Windows keeps one anyway, and what it asks for again is painted again.
-//!
-//! The frame is Windows' own (shadow, round corners, resizing, snapping); only the title bar is part of the page.
+//! It is a panel next to the clock. There is one hidden top-level window for the whole life of the program; it owns the
+//! icon in the notification area and hears about the end of the session. A click on the icon shows it in the corner of
+//! the screen, a click elsewhere hides it again. It is as wide as the program says and as high as its page asks for.
+//! Everything that is needed to draw (fonts, the description, the strip that is painted) exists only while the window
+//! is on screen and goes when it is hidden. There is no picture of the whole window: Windows keeps one anyway, and what
+//! it asks for again is painted again.
 //!
 //! Windows sends messages from inside its own functions. So nothing that can do that is called while the app is
 //! borrowed: handlers leave an [`Action`] and [`Host::act`] carries it out afterwards.
@@ -20,21 +20,20 @@ use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
-    DWMWA_TRANSITIONS_FORCEDISABLED, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWINDOWATTRIBUTE, DwmFlush,
-    DwmSetWindowAttribute,
+    DWMWA_BORDER_COLOR, DWMWA_TRANSITIONS_FORCEDISABLED, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+    DWMWINDOWATTRIBUTE, DwmFlush, DwmSetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::{
     BITMAPINFO, BITMAPINFOHEADER, BeginPaint, BitBlt, ClientToScreen, CreateCompatibleDC, CreateDIBSection,
-    DIB_RGB_COLORS, DeleteDC, DeleteObject, EndPaint, GdiFlush, GetDC, GetMonitorInfoW, HBITMAP, HDC,
-    HGDIOBJ, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, PAINTSTRUCT, ReleaseDC, SRCCOPY,
-    ScreenToClient, SelectObject, UpdateWindow, ValidateRect,
+    DIB_RGB_COLORS, DeleteDC, DeleteObject, EndPaint, GdiFlush, GetDC, HBITMAP, HDC, HGDIOBJ, PAINTSTRUCT,
+    ReleaseDC, SRCCOPY, ScreenToClient, SelectObject, UpdateWindow, ValidateRect,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Memory::{HeapOptimizeResources, HeapSetInformation};
 use windows::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::{
-    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForSystem, GetDpiForWindow, GetSystemMetricsForDpi,
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForSystem, GetSystemMetricsForDpi,
     SetProcessDpiAwarenessContext,
 };
 use windows::Win32::UI::Input::Ime::{
@@ -42,31 +41,26 @@ use windows::Win32::UI::Input::Ime::{
     ImmSetCompositionWindow,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetDoubleClickTime, GetFocus, GetKeyState, ReleaseCapture, SetCapture, TME_LEAVE, TME_NONCLIENT,
-    TRACKMOUSEEVENT, TrackMouseEvent, VIRTUAL_KEY, VK_APPS, VK_BACK, VK_BROWSER_BACK, VK_BROWSER_FORWARD,
-    VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_F10, VK_HOME, VK_LBUTTON, VK_LEFT, VK_MENU,
-    VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
-};
-use windows::Win32::UI::Shell::{
-    ABE_BOTTOM, ABE_LEFT, ABE_RIGHT, ABE_TOP, ABM_GETAUTOHIDEBAREX, APPBARDATA, SHAppBarMessage,
+    GetDoubleClickTime, GetFocus, GetKeyState, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT,
+    TrackMouseEvent, VIRTUAL_KEY, VK_APPS, VK_BACK, VK_BROWSER_BACK, VK_BROWSER_FORWARD, VK_CONTROL,
+    VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_F10, VK_HOME, VK_LBUTTON, VK_LEFT, VK_MENU, VK_NEXT, VK_PRIOR,
+    VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CREATESTRUCTW, CS_OWNDC, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-    GCLP_HICON, GCLP_HICONSM, GWLP_USERDATA, GetClassLongPtrW, GetClientRect, GetMessageTime, GetMessageW,
-    GetWindowLongPtrW, GetWindowRect, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT,
-    HTMAXBUTTON, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, ICON_BIG, IDC_ARROW, IDC_CROSS, IDC_HAND, IDC_IBEAM,
-    IsIconic, IsWindowVisible, IsZoomed, KillTimer, LoadCursorW, MB_ICONERROR, MB_OK, MINMAXINFO, MSG,
-    MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SIZE_MINIMIZED,
-    SM_CXDOUBLECLK, SM_CXICON, SM_CXPADDEDBORDER, SM_CXSIZEFRAME, SM_CXSMICON, SM_CYSIZEFRAME,
-    SPI_GETWHEELSCROLLLINES, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOWNA, SWP_NOACTIVATE,
-    SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetCoalescableTimer, SetCursor, SetForegroundWindow,
-    SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, SystemParametersInfoW, TranslateMessage, WM_APP,
-    WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_CONTEXTMENU, WM_DESTROY, WM_DPICHANGED, WM_ENDSESSION,
-    WM_ERASEBKGND, WM_GETICON, WM_GETMINMAXINFO, WM_GETOBJECT, WM_IME_STARTCOMPOSITION, WM_KEYDOWN,
-    WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCACTIVATE, WM_NCCALCSIZE,
-    WM_NCCREATE, WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE,
-    WM_NCMOUSEMOVE, WM_PAINT, WM_QUERYENDSESSION, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SETFOCUS,
-    WM_SETTINGCHANGE, WM_SIZE, WM_SYSKEYDOWN, WM_TIMER, WM_XBUTTONUP, WNDCLASSEXW, WS_OVERLAPPEDWINDOW,
+    CREATESTRUCTW, CS_DROPSHADOW, CS_OWNDC, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
+    GCL_STYLE, GCLP_HICON, GCLP_HICONSM, GWLP_USERDATA, GetClassLongPtrW, GetClientRect, GetForegroundWindow,
+    GetMessageTime, GetMessageW, GetWindowLongPtrW, HTCLIENT, ICON_BIG, IDC_ARROW, IDC_CROSS, IDC_HAND,
+    IDC_IBEAM, IsWindowVisible, KillTimer, LoadCursorW, MB_ICONERROR, MB_OK, MSG, MessageBoxW, PostMessageW,
+    PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SM_CXDOUBLECLK, SM_CXICON, SM_CXSMICON,
+    SPI_GETWHEELSCROLLLINES, SPI_SETWORKAREA, SW_HIDE, SW_SHOWNA, SWP_NOACTIVATE, SWP_NOCOPYBITS,
+    SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetClassLongPtrW, SetCoalescableTimer, SetCursor,
+    SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, SystemParametersInfoW,
+    TranslateMessage, WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_CONTEXTMENU,
+    WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENDSESSION, WM_ERASEBKGND, WM_GETICON, WM_GETOBJECT,
+    WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCREATE, WM_PAINT, WM_QUERYENDSESSION, WM_RBUTTONDOWN, WM_RBUTTONUP,
+    WM_SETCURSOR, WM_SETFOCUS, WM_SETTINGCHANGE, WM_SIZE, WM_SYSKEYDOWN, WM_TIMER, WM_XBUTTONUP, WNDCLASSEXW,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::{HSTRING, PCWSTR, Result, w};
 
@@ -75,10 +69,11 @@ use crate::canvas::Canvas;
 use crate::clipboard;
 use crate::geom::IRect;
 use crate::scene::Scene;
+use crate::spot::Spot;
 use crate::style::Cursor;
 use crate::text::Fonts;
 use crate::tray::{MenuItem, NIN_KEYSELECT, NIN_SELECT, Tray};
-use crate::ui::{Button, Command, Event, Key, Mods, Region, Ui, View};
+use crate::ui::{Button, Command, Event, Key, Mods, Ui, View};
 
 /// Something was sent with [`Waker::wake`].
 const WM_WAKE: u32 = WM_APP + 1;
@@ -88,21 +83,32 @@ const WM_TRAY: u32 = WM_APP + 2;
 const WM_READY: u32 = WM_APP + 3;
 /// A screen reader asked for something.
 const WM_ACCESS: u32 = WM_APP + 4;
+/// Another window was activated.
+const WM_AWAY: u32 = WM_APP + 5;
 /// The timer of what is on screen.
 const TIMER: usize = 1;
 /// The timer of [`App::tick`].
 const TICK: usize = 2;
+/// The timer that looks once more whether the user went on to another window.
+const AWAY: usize = 3;
 /// Dots per inch at 100 %.
 const DPI: f32 = 96.0;
+/// The thin line Windows draws around the window, as `0x00BBGGRR`.
+const FRAME: u32 = 0x0033_3333;
+/// A click on the icon takes the window's focus first, which hides the window. One that closed it so short ago is meant
+/// to close it.
+const JUST_NOW: Duration = Duration::from_millis(400);
 
 /// A program with one window and an icon in the notification area.
 pub trait App: View {
     /// [`Waker::wake`] was called.
     fn woken(&mut self, win: &mut Control<'_>);
-    /// The window is to close: its button, Alt+F4 or the taskbar.
+    /// The window is to close, for example with Alt+F4.
     fn closing(&mut self, win: &mut Control<'_>);
-    /// The icon in the notification area was clicked.
-    fn tray_clicked(&mut self, win: &mut Control<'_>);
+    /// The user went on to another window.
+    fn left(&mut self, win: &mut Control<'_>);
+    /// The icon in the notification area was clicked; `open` says whether the window was shown at that moment.
+    fn tray_clicked(&mut self, win: &mut Control<'_>, open: bool);
     /// What the menu of the icon shows now.
     fn tray_menu(&mut self) -> Vec<MenuItem>;
     /// An entry of that menu was chosen.
@@ -132,10 +138,10 @@ pub struct Options {
     pub title: &'static str,
     /// Name of its window class.
     pub class: &'static str,
-    /// Size of the content in logical pixels.
-    pub size: (f32, f32),
-    /// Smallest size of the content.
-    pub min: (f32, f32),
+    /// Its width in logical pixels.
+    pub width: f32,
+    /// Its greatest height in logical pixels. It gets less where the screen has less room.
+    pub most: f32,
     /// Resource id of the icon.
     pub icon: u16,
     /// How often [`App::tick`] is called, also while the window is hidden. Windows may join it with other work.
@@ -165,7 +171,7 @@ impl Control<'_> {
         self.todo.push_back(Action::Quit);
     }
 
-    /// Whether the window is shown (it may be minimized).
+    /// Whether the window is shown.
     pub fn visible(&self) -> bool {
         self.visible
     }
@@ -197,12 +203,11 @@ enum Action {
     Show,
     Hide,
     Quit,
-    Minimize,
-    ToggleMaximize,
+    /// Puts the window where it belongs, in the size the page asks for.
+    Fit,
     Close,
     Copy(String),
     Capture(bool),
-    Move(RECT),
     TrayMenu(i32, i32),
     /// The menu of a text field at a point of the client area, and whether something is selected.
     EditMenu(i32, i32, bool),
@@ -223,8 +228,7 @@ impl Strip {
     const ROWS: i32 = 64;
 
     fn new(w: i32) -> Result<Self> {
-        // some room, so that not every step of a resize needs a new one
-        let w = (w.max(1) + 255) & !255;
+        let w = w.max(1);
         let info = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
                 biSize: size_of::<BITMAPINFOHEADER>() as u32,
@@ -292,8 +296,12 @@ struct Screen {
     strip: Strip,
     /// What the window shows.
     scene: Scene,
-    /// Size of the content in device pixels.
+    /// Size of the window in device pixels.
     size: (i32, i32),
+    /// The size it was last asked to have.
+    asked: (i32, i32),
+    /// It is about to get that size and is painted then.
+    fitting: bool,
 }
 
 struct State {
@@ -304,8 +312,17 @@ struct State {
     reader: Option<Reader>,
     tray: Option<Tray>,
     sent: Arc<AtomicBool>,
-    scale: f32,
+    /// The corner of the screen the window belongs to.
+    spot: Spot,
+    /// Where the icon was clicked to open the window.
+    icon: Option<(i32, i32)>,
     visible: bool,
+    /// When it was shown last.
+    opened: Option<Instant>,
+    /// When the user went on to another window while it was shown.
+    went: Option<Instant>,
+    /// Whether it was shown when the mouse went down on the icon.
+    was_open: Option<bool>,
     /// Windows will say when the pointer leaves.
     tracked: bool,
     /// The first half of a character that comes in two messages.
@@ -316,6 +333,8 @@ struct State {
     timer: bool,
     /// The window has an input method; only while a text field has the focus.
     ime: bool,
+    /// Windows draws no line around the window.
+    framed: bool,
 }
 
 struct Host {
@@ -361,25 +380,29 @@ pub fn run<A: App + 'static>(
             todo: RefCell::default(),
             taskbar_created: RegisterWindowMessageW(w!("TaskbarCreated")),
         };
-        let (w, h) = window_size(options.size, dpi);
         let hwnd = CreateWindowExW(
-            Default::default(),
+            WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
             &class,
             &HSTRING::from(options.title),
-            WS_OVERLAPPEDWINDOW,
-            CW_USEDEFAULT,
-            CW_USEDEFAULT,
-            w,
-            h,
+            WS_POPUP,
+            0,
+            0,
+            1,
+            1,
             None,
             None,
             Some(instance),
             Some((&raw const host).cast()),
         )?;
-        set_flag(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, true);
+        set_attribute(hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, 1);
+        // Windows 11 rounds the corners and draws the line and the shadow. Before that the page draws the line, and the
+        // shadow is that of a menu.
+        let round = set_attribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND.0 as u32)
+            && set_attribute(hwnd, DWMWA_BORDER_COLOR, FRAME);
+        if !round {
+            SetClassLongPtrW(hwnd, GCL_STYLE, (CS_OWNDC | CS_DROPSHADOW).0 as isize);
+        }
         set_ime(hwnd, false);
-        fit_window(hwnd, options.size);
-        let scale = GetDpiForWindow(hwnd) as f32 / DPI;
         let sent = Arc::new(AtomicBool::new(false));
         let waker = Waker {
             hwnd: hwnd.0 as isize,
@@ -401,8 +424,13 @@ pub fn run<A: App + 'static>(
             reader: None,
             tray: None,
             sent,
-            scale,
+            spot: Spot::find(None),
+            icon: None,
             visible: false,
+            opened: None,
+            went: None,
+            was_open: None,
+            framed: !round,
             tracked: false,
             half: 0,
             clicks: (0, 0, 0, 0),
@@ -448,11 +476,11 @@ fn post(hwnd: HWND, msg: u32) {
     let _ = unsafe { PostMessageW(Some(hwnd), msg, WPARAM(0), LPARAM(0)) };
 }
 
-/// Turns on or off something the compositor does with the window.
-fn set_flag(hwnd: HWND, flag: DWMWINDOWATTRIBUTE, on: bool) {
-    let on = i32::from(on);
-    // SAFETY: `on` is a local that lives through the call.
-    let _ = unsafe { DwmSetWindowAttribute(hwnd, flag, (&raw const on).cast(), size_of::<i32>() as u32) };
+/// Tells the compositor how to show the window. Returns whether this Windows knows that.
+fn set_attribute(hwnd: HWND, which: DWMWINDOWATTRIBUTE, value: u32) -> bool {
+    let size = size_of::<u32>() as u32;
+    // SAFETY: `value` is a local that lives through the call.
+    unsafe { DwmSetWindowAttribute(hwnd, which, (&raw const value).cast(), size).is_ok() }
 }
 
 /// Gives the window the user's input method or takes it away. Without a text field it is only in the way.
@@ -460,61 +488,6 @@ fn set_ime(hwnd: HWND, on: bool) {
     let how = if on { IACE_DEFAULT } else { 0 };
     // SAFETY: a plain call on the living window; no context of our own is passed.
     let _ = unsafe { ImmAssociateContextEx(hwnd, HIMC::default(), how) };
-}
-
-/// Width of the invisible resize border.
-fn frame(dpi: u32) -> (i32, i32) {
-    // SAFETY: plain queries.
-    unsafe {
-        let pad = GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
-        (
-            GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi) + pad,
-            GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) + pad,
-        )
-    }
-}
-
-/// The screen the window is on.
-fn monitor_of(hwnd: HWND) -> MONITORINFO {
-    let mut monitor = MONITORINFO {
-        cbSize: size_of::<MONITORINFO>() as u32,
-        ..MONITORINFO::default()
-    };
-    // SAFETY: `monitor` is a local that lives through the call.
-    unsafe {
-        let _ = GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut monitor);
-    }
-    monitor
-}
-
-/// Size of a window with a content of `size`, in device pixels.
-fn window_size(size: (f32, f32), dpi: u32) -> (i32, i32) {
-    let (fx, fy) = frame(dpi);
-    let px = |v: f32| (v * dpi as f32 / DPI).round() as i32;
-    (px(size.0) + 2 * fx, px(size.1) + fy)
-}
-
-/// Makes the new window fit the screen Windows put it on: another scale than the main screen's, or too little room.
-fn fit_window(hwnd: HWND, size: (f32, f32)) {
-    let area = monitor_of(hwnd).rcWork;
-    let mut now = RECT::default();
-    // SAFETY: `now` is a local that lives through the call.
-    unsafe {
-        let _ = GetWindowRect(hwnd, &mut now);
-        let (w, h) = window_size(size, GetDpiForWindow(hwnd));
-        let (w, h) = (w.min(area.right - area.left), h.min(area.bottom - area.top));
-        let x = now.left.min(area.right - w).max(area.left);
-        let y = now.top.min(area.bottom - h).max(area.top);
-        let fits = RECT {
-            left: x,
-            top: y,
-            right: x + w,
-            bottom: y + h,
-        };
-        if fits != now {
-            let _ = SetWindowPos(hwnd, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
-        }
-    }
 }
 
 fn low(v: usize) -> i32 {
@@ -555,6 +528,8 @@ fn key_of(vk: u16, ctrl: bool) -> Option<Key> {
         VK_DELETE => Key::Delete,
         VK_APPS => Key::Menu,
         VIRTUAL_KEY(v @ 0x41..=0x5A) if ctrl => Key::Letter((v as u8).to_ascii_lowercase() as char),
+        // the row above the letters and the keypad
+        VIRTUAL_KEY(v @ (0x31..=0x39 | 0x61..=0x69)) if !ctrl => Key::Digit((v & 0xF) as u8),
         _ => return None,
     })
 }
@@ -588,33 +563,24 @@ impl State {
         let Some(s) = &mut self.screen else {
             return;
         };
+        let scale = self.spot.scale;
         for c in s.ui.take_commands() {
             todo.borrow_mut().push_back(match c {
-                Command::Minimize => Action::Minimize,
-                Command::ToggleMaximize => Action::ToggleMaximize,
                 Command::Close => Action::Close,
                 Command::Copy(text) => Action::Copy(text),
                 Command::EditMenu(x, y, selected) => {
-                    Action::EditMenu((x * self.scale) as i32, (y * self.scale) as i32, selected)
+                    Action::EditMenu((x * scale) as i32, (y * scale) as i32, selected)
                 }
             });
         }
-        let scene = s.ui.scene(s.size.0, s.size.1);
-        // SAFETY: the window is alive; the context is released right after. A window that is not on screen is painted
-        // when Windows asks for it.
-        unsafe {
-            if IsWindowVisible(self.hwnd).as_bool() && !IsIconic(self.hwnd).as_bool() {
-                let changed = scene.changes(&s.scene);
-                if !changed.is_empty() {
-                    let dc = GetDC(Some(self.hwnd));
-                    for r in changed {
-                        s.strip.paint(dc, &scene, &mut s.ui.fonts, r);
-                    }
-                    ReleaseDC(Some(self.hwnd), dc);
-                }
-            }
+        if s.asked != s.ui.pixels() {
+            // the window gets its new size first
+            s.asked = s.ui.pixels();
+            s.fitting = true;
+            todo.borrow_mut().push_back(Action::Fit);
+        } else if !s.fitting {
+            s.paint(self.hwnd);
         }
-        s.scene = scene;
         let typing = s.ui.is_typing();
         if typing != self.ime {
             self.ime = typing;
@@ -656,36 +622,57 @@ impl State {
         }
     }
 
-    /// Creates everything that is needed to draw, and draws.
-    fn prepare(&mut self, todo: &RefCell<VecDeque<Action>>) -> Result<()> {
-        if self.screen.is_some() {
-            return Ok(());
-        }
-        let size = client_size(self.hwnd);
-        let (w, h) = (size.0 as f32 / self.scale, size.1 as f32 / self.scale);
-        let mut ui = Ui::new(Fonts::new(self.scale)?, w, h);
-        ui.resize(&mut *self.app, w, h);
+    /// How high the window may get where it stands, in logical pixels.
+    fn room(&self) -> f32 {
+        self.options.most.min(self.spot.room())
+    }
+
+    /// Creates everything that is needed to draw. [`Host::fit`] has to follow.
+    fn prepare(&mut self) -> Result<()> {
+        self.spot = Spot::find(self.icon);
+        let (w, most) = (self.options.width, self.room());
+        let mut ui = Ui::new(Fonts::new(self.spot.scale)?, w, most);
+        ui.framed = self.framed;
+        ui.resize(&mut *self.app, w, most);
+        let asked = ui.pixels();
         self.screen = Some(Screen {
             ui,
-            strip: Strip::new(size.0)?,
+            strip: Strip::new(asked.0)?,
             scene: Scene::default(),
-            size,
+            size: (0, 0),
+            asked,
+            fitting: true,
         });
-        self.present(todo);
         Ok(())
     }
 
-    fn resized(&mut self, todo: &RefCell<VecDeque<Action>>) {
-        let size = client_size(self.hwnd);
-        // SAFETY: a plain query.
-        let maximized = unsafe { IsZoomed(self.hwnd).as_bool() };
+    /// The screens, their scale or the taskbar changed: looks anew where the window belongs and how large it may get.
+    fn settle(&mut self, todo: &RefCell<VecDeque<Action>>) {
+        self.spot = Spot::find(self.icon);
+        let (w, most) = (self.options.width, self.room());
         let Some(s) = &mut self.screen else {
             return;
         };
-        if size == s.size && maximized == s.ui.maximized {
+        if s.ui.scale() != self.spot.scale {
+            s.ui.set_scale(self.spot.scale);
+            // the same number of pixels is another size now
+            s.size = (0, 0);
+        }
+        s.ui.resize(&mut *self.app, w, most);
+        (s.asked, s.fitting) = (s.ui.pixels(), true);
+        todo.borrow_mut().push_back(Action::Fit);
+    }
+
+    /// Paints everything if the window has another size than before.
+    fn resized(&mut self) {
+        let size = client_size(self.hwnd);
+        let Some(s) = &mut self.screen else {
+            return;
+        };
+        if size == s.size {
             return;
         }
-        if size.0 > s.strip.w || size.0 + 512 < s.strip.w {
+        if size.0 != s.strip.w {
             match Strip::new(size.0) {
                 Ok(new) => s.strip = new,
                 Err(e) => {
@@ -695,42 +682,23 @@ impl State {
             }
         }
         s.size = size;
-        s.ui.maximized = maximized;
-        s.ui.resize(
-            &mut *self.app,
-            size.0 as f32 / self.scale,
-            size.1 as f32 / self.scale,
-        );
-        self.present(todo);
+        s.paint(self.hwnd);
         // SAFETY: the window is alive. All of it was just painted, so Windows need not ask for the new parts.
         let _ = unsafe { ValidateRect(Some(self.hwnd), None) };
     }
 
-    fn rescale(&mut self, scale: f32) {
-        self.scale = scale;
-        if let Some(s) = &mut self.screen {
-            s.ui.set_scale(scale);
-            // the same number of pixels is another size now
-            s.size = (0, 0);
-        }
-    }
-
     /// A point of the client area in logical pixels.
     fn point(&self, x: i32, y: i32) -> (f32, f32) {
-        (x as f32 / self.scale, y as f32 / self.scale)
+        (x as f32 / self.spot.scale, y as f32 / self.spot.scale)
     }
 
-    fn track(&mut self, outside: bool) {
+    fn track(&mut self) {
         if self.tracked {
             return;
         }
         let mut t = TRACKMOUSEEVENT {
             cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
-            dwFlags: if outside {
-                TME_LEAVE | TME_NONCLIENT
-            } else {
-                TME_LEAVE
-            },
+            dwFlags: TME_LEAVE,
             hwndTrack: self.hwnd,
             dwHoverTime: 0,
         };
@@ -745,7 +713,7 @@ impl State {
             (
                 GetMessageTime(),
                 GetDoubleClickTime() as i32,
-                GetSystemMetricsForDpi(SM_CXDOUBLECLK, (self.scale * DPI) as u32),
+                GetSystemMetricsForDpi(SM_CXDOUBLECLK, (self.spot.scale * DPI) as u32),
             )
         };
         let (cx, cy, at, n) = self.clicks;
@@ -755,29 +723,49 @@ impl State {
         n
     }
 
-    /// Which part of the window a point (in client pixels) is.
-    fn hit_test(&self, x: i32, y: i32) -> u32 {
-        // SAFETY: a plain query.
-        let (fx, fy) = frame(unsafe { GetDpiForWindow(self.hwnd) });
-        // SAFETY: a plain query.
-        let maximized = unsafe { IsZoomed(self.hwnd).as_bool() };
-        let (px, py) = self.point(x, y);
-        let region = self.screen.as_ref().map_or(Region::Page, |s| s.ui.region(px, py));
-        // the upper edge has no frame of its own; over the window's buttons it is thinner
-        let edge = if region == Region::Caption { fy } else { fy / 2 };
-        if !maximized && y < edge {
-            let w = client_size(self.hwnd).0;
-            return match () {
-                () if x < fx => HTTOPLEFT,
-                () if x >= w - fx => HTTOPRIGHT,
-                () => HTTOP,
-            };
+    /// The user may have gone on to another window. A click on the icon right after the one that opened the window is the
+    /// second half of a double click: whether it is one shows a moment later.
+    fn went_away(&mut self, todo: &RefCell<VecDeque<Action>>) {
+        // SAFETY: plain queries, and a timer of the living window.
+        unsafe {
+            if !self.visible || GetForegroundWindow() == self.hwnd {
+                return;
+            }
+            let double = Duration::from_millis(GetDoubleClickTime().into());
+            let open = self.opened.map_or(double, |t| t.elapsed());
+            if let Some(rest) = double.checked_sub(open).filter(|r| !r.is_zero()) {
+                SetTimer(Some(self.hwnd), AWAY, rest.as_millis() as u32 + 1, None);
+                return;
+            }
         }
-        match region {
-            Region::Page => HTCLIENT,
-            Region::Caption => HTCAPTION,
-            Region::Maximize => HTMAXBUTTON,
+        self.went = Some(Instant::now());
+        self.control(todo, |app, win| app.left(win));
+    }
+
+    /// Whether the window is shown, or was until the click that is just being made.
+    fn is_open(&self) -> bool {
+        self.visible || self.went.is_some_and(|t| t.elapsed() < JUST_NOW)
+    }
+}
+
+impl Screen {
+    /// Paints what changed. A window that is not on screen is painted when Windows asks for it.
+    fn paint(&mut self, hwnd: HWND) {
+        let scene = self.ui.scene(self.size.0, self.size.1);
+        // SAFETY: the window is alive; the context is released right after.
+        unsafe {
+            if IsWindowVisible(hwnd).as_bool() {
+                let changed = scene.changes(&self.scene);
+                if !changed.is_empty() {
+                    let dc = GetDC(Some(hwnd));
+                    for r in changed {
+                        self.strip.paint(dc, &scene, &mut self.ui.fonts, r);
+                    }
+                    ReleaseDC(Some(hwnd), dc);
+                }
+            }
         }
+        self.scene = scene;
     }
 }
 
@@ -786,28 +774,6 @@ fn client_size(hwnd: HWND) -> (i32, i32) {
     // SAFETY: `r` is a local that lives through the call.
     let _ = unsafe { GetClientRect(hwnd, &mut r) };
     (r.right.max(1), r.bottom.max(1))
-}
-
-/// A maximized window covers the whole screen; where the taskbar hides itself, it leaves a line free to call it.
-fn keep_taskbar_edge(hwnd: HWND, r: &mut RECT) {
-    let screen = monitor_of(hwnd).rcMonitor;
-    for (edge, side) in [(ABE_LEFT, 0), (ABE_TOP, 1), (ABE_RIGHT, 2), (ABE_BOTTOM, 3)] {
-        let mut data = APPBARDATA {
-            cbSize: size_of::<APPBARDATA>() as u32,
-            uEdge: edge,
-            rc: screen,
-            ..APPBARDATA::default()
-        };
-        // SAFETY: `data` is a local that lives through the call.
-        if unsafe { SHAppBarMessage(ABM_GETAUTOHIDEBAREX, &mut data) } != 0 {
-            match side {
-                0 => r.left += 2,
-                1 => r.top += 2,
-                2 => r.right -= 2,
-                _ => r.bottom -= 2,
-            }
-        }
-    }
 }
 
 impl Host {
@@ -837,29 +803,9 @@ impl Host {
             unsafe {
                 match action {
                     Action::Show => self.show(hwnd),
-                    Action::Hide => {
-                        let _ = ShowWindow(hwnd, SW_HIDE);
-                        self.with(|s| {
-                            s.visible = false;
-                            s.screen = None;
-                            s.reader = None;
-                            s.tracked = false;
-                            s.set_timer();
-                        });
-                        give_back_memory();
-                    }
+                    Action::Hide => self.hide(hwnd),
                     Action::Quit => PostQuitMessage(0),
-                    Action::Minimize => {
-                        let _ = ShowWindow(hwnd, SW_MINIMIZE);
-                    }
-                    Action::ToggleMaximize => {
-                        let to = if IsZoomed(hwnd).as_bool() {
-                            SW_RESTORE
-                        } else {
-                            SW_MAXIMIZE
-                        };
-                        let _ = ShowWindow(hwnd, to);
-                    }
+                    Action::Fit => self.fit(hwnd),
                     Action::Close => {
                         self.with(|s| s.control(&self.todo, |app, win| app.closing(win)));
                     }
@@ -873,12 +819,6 @@ impl Host {
                     }
                     Action::Capture(false) => {
                         let _ = ReleaseCapture();
-                    }
-                    Action::Move(r) => {
-                        let (w, h) = (r.right - r.left, r.bottom - r.top);
-                        let _ = SetWindowPos(hwnd, None, r.left, r.top, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
-                        // Windows sends no message when the size stays the same
-                        self.with(|s| s.resized(&self.todo));
                     }
                     Action::TrayMenu(x, y) => {
                         let items = self.with(|s| s.app.tray_menu()).unwrap_or_default();
@@ -920,29 +860,79 @@ impl Host {
 
     fn show(&self, hwnd: HWND) {
         let ready = self.with(|s| {
-            s.visible = true;
-            s.prepare(&self.todo)
+            if s.screen.is_none() {
+                s.prepare()?;
+            }
+            (s.visible, s.went) = (true, None);
+            Ok::<_, windows::core::Error>(())
         });
         if let Some(Err(e)) = ready {
             tracing::error!(error = %e, "could not prepare the window");
             return;
         }
+        self.fit(hwnd);
         // SAFETY: plain calls on the living window, made while nothing is borrowed.
         unsafe {
-            // First the picture, then the keyboard: getting the focus takes Windows longer than all the rest. It would
-            // also blend the window in slowly.
+            // first the picture, then the keyboard: getting the focus takes Windows longer than all the rest
             if !IsWindowVisible(hwnd).as_bool() {
-                set_flag(hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, true);
                 let _ = ShowWindow(hwnd, SW_SHOWNA);
                 let _ = UpdateWindow(hwnd);
-                set_flag(hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, false);
-            }
-            if IsIconic(hwnd).as_bool() {
-                let _ = ShowWindow(hwnd, SW_RESTORE);
+                self.with(|s| s.opened = Some(Instant::now()));
             }
             let _ = SetForegroundWindow(hwnd);
         }
         post(hwnd, WM_READY);
+    }
+
+    fn hide(&self, hwnd: HWND) {
+        let was = self.with(|s| {
+            if let Some(screen) = &mut s.screen {
+                screen.ui.finish(&mut *s.app);
+            }
+            (s.screen, s.reader) = (None, None);
+            (s.icon, s.opened) = (None, None);
+            (s.tracked, s.ime) = (false, false);
+            s.set_timer();
+            std::mem::take(&mut s.visible)
+        });
+        if was == Some(true) {
+            set_ime(hwnd, false);
+            // SAFETY: plain calls on the living window, made while nothing is borrowed.
+            unsafe {
+                let _ = KillTimer(Some(hwnd), AWAY);
+                let _ = ShowWindow(hwnd, SW_HIDE);
+            }
+            give_back_memory();
+        }
+    }
+
+    /// Puts the window where it belongs, in the size the page asks for, and paints it.
+    fn fit(&self, hwnd: HWND) {
+        let place = self.with(|s| {
+            let (w, h) = s.screen.as_ref()?.asked;
+            let (x, y) = s.spot.place(w, h);
+            Some((x, y, w, h))
+        });
+        let Some((x, y, w, h)) = place.flatten() else {
+            return;
+        };
+        // SAFETY: plain calls on the living window, made while nothing is borrowed.
+        unsafe {
+            if IsWindowVisible(hwnd).as_bool() {
+                // right after the screen was refreshed there is enough time to paint before the next time
+                let _ = DwmFlush();
+            }
+            let how = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS;
+            let _ = SetWindowPos(hwnd, None, x, y, w, h, how);
+        }
+        self.with(|s| {
+            // Windows sends no message when the size stays the same
+            s.resized();
+            if let Some(s) = &mut s.screen {
+                s.fitting = false;
+            }
+            s.present(&self.todo);
+        });
     }
 }
 
@@ -965,15 +955,13 @@ pub fn give_back_memory() {
 }
 
 /// Sends a pressed mouse button to the interface.
-fn press(host: &Host, button: Button, x: i32, y: i32, capture: bool) {
+fn press(host: &Host, button: Button, x: i32, y: i32) {
     host.with(|s| {
         let n = s.count_click(x, y);
         let (px, py) = s.point(x, y);
         s.input(&host.todo, Event::Down(button, px, py, mods(), n));
     });
-    if capture {
-        host.todo.borrow_mut().push_back(Action::Capture(true));
-    }
+    host.todo.borrow_mut().push_back(Action::Capture(true));
 }
 
 fn release(host: &Host, button: Button, x: i32, y: i32) {
@@ -984,9 +972,9 @@ fn release(host: &Host, button: Button, x: i32, y: i32) {
     });
 }
 
-fn pointer(host: &Host, x: i32, y: i32, down: bool, outside: bool) {
+fn pointer(host: &Host, x: i32, y: i32, down: bool) {
     let dragged = host.with(|s| {
-        s.track(outside);
+        s.track();
         let (px, py) = s.point(x, y);
         // the button was let go where the window did not see it
         if !down && s.screen.as_ref().is_some_and(|s| s.ui.is_pressed()) {
@@ -1042,7 +1030,7 @@ fn key_down(host: &Host, hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> bool {
 fn place_ime(host: &Host, hwnd: HWND) {
     let at = host.with(|s| {
         let c = s.screen.as_ref()?.ui.caret()?;
-        Some(((c.x * s.scale) as i32, (c.y * s.scale) as i32))
+        Some(((c.x * s.spot.scale) as i32, (c.y * s.spot.scale) as i32))
     });
     let Some((x, y)) = at.flatten() else {
         return;
@@ -1083,61 +1071,33 @@ fn message(host: &Host, hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> Option<LR
     let done = Some(LRESULT(0));
     let (lx, ly) = (low(l.0 as usize), high(l.0 as usize));
     match msg {
-        // ---- frame
-        WM_NCCALCSIZE => {
-            // SAFETY: Windows passes a rectangle to be changed in place, alone or as the first of its parameters.
-            // `DefWindowProcW` takes off the frame on all sides; the upper side is given back, so the title bar is
-            // part of the page.
-            unsafe {
-                let r = l.0 as *mut RECT;
-                let top = (*r).top;
-                DefWindowProcW(hwnd, msg, w, l);
-                let r = &mut *r;
-                r.top = top;
-                if IsZoomed(hwnd).as_bool() {
-                    r.top += frame(GetDpiForWindow(hwnd)).1;
-                    keep_taskbar_edge(hwnd, r);
-                }
+        // ---- the window
+        WM_ACTIVATE => {
+            // hidden only when Windows is done with it: the other window may not be there yet
+            if low(w.0) as u32 == WA_INACTIVE {
+                post(hwnd, WM_AWAY);
             }
-            done
+            None
         }
-        // no old frame flashes up around the content
-        // SAFETY: the same message with the value that means "do not draw".
-        WM_NCACTIVATE => Some(unsafe { DefWindowProcW(hwnd, msg, w, LPARAM(-1)) }),
-        WM_NCHITTEST => {
-            // SAFETY: passes the message on.
-            let by_frame = unsafe { DefWindowProcW(hwnd, msg, w, l) };
-            let side = [HTLEFT, HTRIGHT, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT];
-            if side.contains(&(by_frame.0 as u32)) {
-                return Some(by_frame);
-            }
-            let (x, y) = to_client(hwnd, l);
-            host.with(|s| LRESULT(s.hit_test(x, y) as isize))
-        }
-        WM_GETMINMAXINFO => {
-            host.with(|s| {
-                // SAFETY: a plain query.
-                let (fx, fy) = frame(unsafe { GetDpiForWindow(hwnd) });
-                // SAFETY: Windows passes this structure to be changed in place.
-                let info = unsafe { &mut *(l.0 as *mut MINMAXINFO) };
-                info.ptMinTrackSize = POINT {
-                    x: (s.options.min.0 * s.scale) as i32 + 2 * fx,
-                    y: (s.options.min.1 * s.scale) as i32 + fy,
-                };
-            });
+        WM_AWAY => {
+            host.with(|s| s.went_away(&host.todo));
             done
         }
         WM_DPICHANGED => {
-            host.with(|s| s.rescale((w.0 & 0xFFFF) as f32 / DPI));
-            // SAFETY: Windows passes the place it suggests.
-            let r = unsafe { *(l.0 as *const RECT) };
-            host.todo.borrow_mut().push_back(Action::Move(r));
+            // moving the window to its place brings this too, with the scale it already has
+            host.with(|s| {
+                if (w.0 & 0xFFFF) as f32 / DPI != s.spot.scale {
+                    s.settle(&host.todo);
+                }
+            });
             done
         }
+        WM_DISPLAYCHANGE => {
+            host.with(|s| s.settle(&host.todo));
+            None
+        }
         WM_SIZE => {
-            if w.0 as u32 != SIZE_MINIMIZED {
-                host.with(|s| s.resized(&host.todo));
-            }
+            host.with(State::resized);
             done
         }
         WM_ERASEBKGND => Some(LRESULT(1)),
@@ -1149,7 +1109,7 @@ fn message(host: &Host, hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> Option<LR
             Some(LRESULT(icon as isize))
         }
         WM_PAINT => {
-            host.with(|s| s.resized(&host.todo));
+            host.with(State::resized);
             let mut ps = PAINTSTRUCT::default();
             // SAFETY: `ps` is a local; `EndPaint` follows in every case.
             unsafe {
@@ -1170,16 +1130,16 @@ fn message(host: &Host, hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> Option<LR
         }
         // ---- mouse
         WM_MOUSEMOVE => {
-            pointer(host, lx, ly, held(VK_LBUTTON), false);
+            pointer(host, lx, ly, held(VK_LBUTTON));
             done
         }
-        WM_MOUSELEAVE | WM_NCMOUSELEAVE => {
+        WM_MOUSELEAVE => {
             host.with(|s| s.tracked = false);
             host.input(Event::Leave);
             done
         }
         WM_LBUTTONDOWN => {
-            press(host, Button::Left, lx, ly, true);
+            press(host, Button::Left, lx, ly);
             done
         }
         WM_LBUTTONUP => {
@@ -1187,7 +1147,7 @@ fn message(host: &Host, hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> Option<LR
             done
         }
         WM_RBUTTONDOWN => {
-            press(host, Button::Right, lx, ly, true);
+            press(host, Button::Right, lx, ly);
             done
         }
         WM_RBUTTONUP => {
@@ -1222,36 +1182,6 @@ fn message(host: &Host, hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> Option<LR
                 s.input(&host.todo, Event::Wheel(px, py, notches));
             });
             done
-        }
-        // The maximize button belongs to Windows, so that it can show its window layouts; the page still draws it.
-        WM_NCMOUSEMOVE => {
-            if w.0 as u32 == HTMAXBUTTON {
-                let (x, y) = to_client(hwnd, l);
-                pointer(host, x, y, held(VK_LBUTTON), true);
-            } else {
-                host.input(Event::Leave);
-            }
-            None
-        }
-        WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK if w.0 as u32 == HTMAXBUTTON => {
-            let (x, y) = to_client(hwnd, l);
-            press(host, Button::Left, x, y, false);
-            done
-        }
-        WM_NCLBUTTONUP if w.0 as u32 == HTMAXBUTTON => {
-            let (x, y) = to_client(hwnd, l);
-            release(host, Button::Left, x, y);
-            done
-        }
-        WM_NCLBUTTONDOWN => {
-            // a press on the title bar closes menus, like a press anywhere else
-            let (x, y) = to_client(hwnd, l);
-            host.with(|s| {
-                let (px, py) = s.point(x, y);
-                s.input(&host.todo, Event::Down(Button::Left, px, py, Mods::default(), 1));
-                s.input(&host.todo, Event::Cancel);
-            });
-            None
         }
         WM_SETCURSOR if low(l.0 as usize) as u32 == HTCLIENT => {
             host.with(|s| s.set_cursor(true));
@@ -1295,6 +1225,12 @@ fn message(host: &Host, hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> Option<LR
             host.with(|s| s.control(&host.todo, |app, win| app.tick(win)));
             done
         }
+        WM_TIMER if w.0 == AWAY => {
+            // SAFETY: the timer belongs to the living window.
+            let _ = unsafe { KillTimer(Some(hwnd), AWAY) };
+            host.with(|s| s.went_away(&host.todo));
+            done
+        }
         WM_QUERYENDSESSION | WM_ENDSESSION => {
             let flags = l.0 as u32;
             let news = match msg {
@@ -1306,6 +1242,9 @@ fn message(host: &Host, hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> Option<LR
             Some(LRESULT(isize::from(msg == WM_QUERYENDSESSION)))
         }
         WM_SETTINGCHANGE => {
+            if w.0 as u32 == SPI_SETWORKAREA.0 {
+                host.with(|s| s.settle(&host.todo));
+            }
             host.input(Event::Refresh);
             None
         }
@@ -1328,8 +1267,19 @@ fn message(host: &Host, hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> Option<LR
         }
         WM_TRAY => {
             match (l.0 as u32) & 0xFFFF {
+                WM_LBUTTONDOWN => {
+                    host.with(|s| s.was_open = Some(s.is_open()));
+                }
+                // who clicks twice wants it open
+                WM_LBUTTONDBLCLK => {
+                    host.with(|s| s.was_open = Some(false));
+                }
                 NIN_SELECT | NIN_KEYSELECT => {
-                    host.with(|s| s.control(&host.todo, |app, win| app.tray_clicked(win)));
+                    host.with(|s| {
+                        let open = s.was_open.take().unwrap_or_else(|| s.is_open());
+                        s.icon = Some((low(w.0), high(w.0)));
+                        s.control(&host.todo, |app, win| app.tray_clicked(win, open));
+                    });
                 }
                 WM_CONTEXTMENU => host
                     .todo

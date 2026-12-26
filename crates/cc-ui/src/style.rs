@@ -62,10 +62,6 @@ pub(crate) mod flag {
     pub const TRACK: u32 = 1 << 7;
     /// It and everything in it is out of order.
     pub const INERT: u32 = 1 << 8;
-    /// Moves the window.
-    pub const CAPTION: u32 = 1 << 9;
-    /// Is the maximize button.
-    pub const MAXIMIZE: u32 = 1 << 10;
     /// Takes typed text: letters, Enter and Space are not clicks.
     pub const EDIT: u32 = 1 << 11;
     /// Gets the focus when its dialog opens.
@@ -78,6 +74,8 @@ pub(crate) mod flag {
     pub const RING_IN: u32 = 1 << 15;
     /// Shows the focus in its own way.
     pub const NO_RING: u32 = 1 << 16;
+    /// The wheel changes its value instead of scrolling.
+    pub const WHEEL: u32 = 1 << 9;
 }
 
 /// Sides of a box that have a line, as bits.
@@ -113,7 +111,6 @@ pub struct Style {
     pub(crate) line: Color,
     pub(crate) sides: u8,
     pub(crate) radius: f32,
-    pub(crate) dashed: bool,
     pub(crate) shadow: bool,
     pub(crate) fade: f32,
     pub(crate) cursor: Cursor,
@@ -143,7 +140,6 @@ impl Style {
         line: Color::CLEAR,
         sides: 0,
         radius: 0.0,
-        dashed: false,
         shadow: false,
         fade: 1.0,
         cursor: Cursor::Arrow,
@@ -314,13 +310,6 @@ impl Style {
         self
     }
 
-    /// A line on the right side only.
-    pub const fn line_right(mut self, color: Color) -> Self {
-        self.line = color;
-        self.sides |= side::RIGHT;
-        self
-    }
-
     /// A line on top only.
     pub const fn line_top(mut self, color: Color) -> Self {
         self.line = color;
@@ -328,22 +317,9 @@ impl Style {
         self
     }
 
-    /// A line at the bottom only.
-    pub const fn line_bottom(mut self, color: Color) -> Self {
-        self.line = color;
-        self.sides |= side::BOTTOM;
-        self
-    }
-
     /// Round corners.
     pub const fn radius(mut self, radius: f32) -> Self {
         self.radius = radius;
-        self
-    }
-
-    /// Dashes instead of a solid line around the box.
-    pub const fn dashed(mut self) -> Self {
-        self.dashed = true;
         self
     }
 
@@ -390,6 +366,11 @@ impl Style {
         self.with(flag::HIT | flag::DRAG)
     }
 
+    /// Its value changes with the wheel, see [`crate::ui::Ui::wheel`].
+    pub const fn wheel(self) -> Self {
+        self.with(flag::HIT | flag::WHEEL)
+    }
+
     /// Has a context menu.
     pub const fn menu(self) -> Self {
         self.with(flag::HIT | flag::MENU)
@@ -413,16 +394,6 @@ impl Style {
     /// Out of order, with everything in it: no pointer, no focus.
     pub const fn inert(self) -> Self {
         self.with(flag::INERT)
-    }
-
-    /// Moves the window.
-    pub const fn caption(self) -> Self {
-        self.with(flag::HIT | flag::CAPTION)
-    }
-
-    /// Is the maximize button: Windows shows its layouts there.
-    pub const fn maximize(self) -> Self {
-        self.with(flag::MAXIMIZE)
     }
 
     /// Takes typed text.

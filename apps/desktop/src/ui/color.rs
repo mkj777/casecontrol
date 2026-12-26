@@ -3,18 +3,19 @@
 use cc_core::Rgb;
 use cc_ui::geom::Color;
 
-/// The quick colours in the order they are shown. "Off" is black, which turns the LEDs off.
+/// The quick colours, each next to its place on the colour disc: the first five stand left of it, the others right.
+/// "Off" is black, which turns the LEDs off.
 pub const SWATCHES: [(&str, Rgb); 10] = [
     ("White", Rgb::WHITE),
-    ("Red", Rgb::new(0xFF, 0x00, 0x00)),
-    ("Orange", Rgb::new(0xFF, 0x60, 0x00)),
-    ("Yellow", Rgb::new(0xFF, 0xD0, 0x00)),
     ("Green", Rgb::new(0x00, 0xFF, 0x00)),
     ("Cyan", Rgb::new(0x00, 0xFF, 0xFF)),
     ("Blue", Rgb::new(0x00, 0x00, 0xFF)),
     ("Purple", Rgb::new(0x80, 0x00, 0xFF)),
-    ("Magenta", Rgb::new(0xFF, 0x00, 0xFF)),
     ("Off", Rgb::BLACK),
+    ("Yellow", Rgb::new(0xFF, 0xD0, 0x00)),
+    ("Orange", Rgb::new(0xFF, 0x60, 0x00)),
+    ("Red", Rgb::new(0xFF, 0x00, 0x00)),
+    ("Magenta", Rgb::new(0xFF, 0x00, 0xFF)),
 ];
 
 /// Hue in degrees from 0 up to 360, saturation and value from 0 to 1.
@@ -70,6 +71,35 @@ pub fn parse_hex(text: &str) -> Option<Rgb> {
     format!("#{}", text.trim().trim_start_matches('#')).parse().ok()
 }
 
+/// The different colours in `all`, in their order.
+pub fn distinct(all: impl IntoIterator<Item = Rgb>) -> Vec<Rgb> {
+    let mut out: Vec<Rgb> = Vec::new();
+    for c in all {
+        if out.last() != Some(&c) && !out.contains(&c) {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// The average of `all`, for the eye (light adds up linearly, not as numbers).
+pub fn average(all: &[Rgb]) -> Rgb {
+    cc_core::average_linear(all).unwrap_or(Rgb::BLACK)
+}
+
+/// How a lamp of the colour `c` looks at `level` (0 to 1). Dimmed lamps still show their colour on screen, as they do
+/// to the eye, and it makes no difference whether the colour is dark or the level is low.
+pub fn lamp(c: Rgb, level: f32) -> Color {
+    let top = f32::from(c.intensity());
+    let light = level.clamp(0.0, 1.0) * top / 255.0;
+    if light <= 0.0 {
+        return cc_ui::theme::LED_OFF;
+    }
+    let k = 0.35 + 0.65 * light.powf(1.0 / 2.2);
+    let [r, g, b] = [c.r, c.g, c.b].map(|v| (f32::from(v) / top * 255.0 * k).round() as u8);
+    Color::from_rgb(r, g, b)
+}
+
 /// The colour on screen.
 pub fn paint(c: Rgb) -> Color {
     Color::from_rgb(c.r, c.g, c.b)
@@ -88,6 +118,19 @@ mod tests {
             let c = Rgb::from(v);
             assert_eq!(Rgb::from(Hsv::from(c)), c);
         }
+    }
+
+    #[test]
+    fn a_lamp_looks_like_its_light() {
+        assert_eq!(lamp(Rgb::BLACK, 1.0), cc_ui::theme::LED_OFF);
+        assert_eq!(lamp(Rgb::WHITE, 0.0), cc_ui::theme::LED_OFF);
+        assert_eq!(lamp(Rgb::new(0xFF, 0x60, 0), 1.0), Color::rgb(0xFF_6000));
+        let half = lamp(Rgb::WHITE, 0.2);
+        assert_eq!(
+            lamp(Rgb::white_level(20), 1.0),
+            half,
+            "a dark colour or a low level"
+        );
     }
 
     #[test]

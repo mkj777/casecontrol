@@ -1,46 +1,44 @@
-//! The interface: the frame of the window, the pages in it, and the icon in the notification area.
+//! The interface: the panel next to the clock with its views, and the icon in the notification area (ADR 0001 #50).
 //!
 //! [`App`] lives on the window's thread. Its `view` describes what is on screen from what it knows; nothing is drawn or
 //! computed while nothing changes. What takes time runs as a [`Core::job`] whose result comes back as a call to the
-//! app. While the window is hidden there is no `view` at all, only this struct.
+//! app. While the panel is hidden there is no `view` at all, only this struct.
 
-mod brand;
+mod changes;
 mod color;
-mod conflicts;
-mod device;
-mod lighting;
+mod facts;
+mod home;
+mod leds;
 mod model;
 mod modes;
 mod parts;
 mod picker;
 mod preview;
-mod profile_menu;
+mod programs;
 mod select;
 mod settings;
-mod startup;
+mod tiles;
 #[cfg(test)]
 mod tour;
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use cc_core::DeviceId;
 use cc_system::session_end::{self, SessionMessage};
-use cc_ui::icons;
-use cc_ui::style::{Align, Justify, Style};
-use cc_ui::theme::{self, ICON, LG, MD, RADIUS, SM};
 use cc_ui::tray::MenuItem;
-use cc_ui::ui::{Access, Command, Id, Key, Role, Ui, View};
-use cc_ui::widgets::{self as w, Button, Tone};
+use cc_ui::ui::{Command, Key, Ui, View};
 use cc_ui::window::{self, Control, Session};
 
-use self::conflicts::Conflicts;
-use self::device::DevicePage;
-use self::lighting::Lighting;
-use self::profile_menu::ProfileMenu;
+use self::changes::Changes;
+use self::leds::Leds;
+use self::modes::EffectEditor;
+use self::picker::Picker;
+use self::programs::Programs;
 use self::settings::Settings;
-use self::startup::StartDialog;
+use self::tiles::Tiles;
 use crate::commands::{self, DeviceList};
 use crate::conflicts::ConflictScan;
 use crate::core::{Core, Exit};
@@ -51,19 +49,15 @@ use crate::updater::UpdateView;
 /// The version of this build.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// Width of the sidebar with the line at its right.
-const SIDEBAR: f32 = 220.0;
-/// From this width of the window on the page has wide margins.
-const ROOMY: f32 = 1100.0;
-/// How long a message in the corner stays.
-const TOAST: Duration = Duration::from_secs(5);
+/// Opened again within this time, the panel is where it was; later it starts at its first view.
+const SAME_PLACE: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Page {
-    Lighting,
-    Device(DeviceId),
-    Conflicts,
+    Home,
+    Leds(DeviceId),
     Settings,
+    Programs,
 }
 
 /// What the app wants from its window; it happens when the window asks next.
@@ -77,7 +71,7 @@ enum Wish {
 #[derive(Debug)]
 pub struct App {
     core: Arc<Core>,
-    // what the pages show
+    // what the views show
     devices: Rc<DeviceList>,
     profiles: ProfileList,
     scan: Option<Rc<ConflictScan>>,
@@ -88,29 +82,40 @@ pub struct App {
     scanning: bool,
     // where the user is
     page: Page,
-    back: Vec<Page>,
-    forward: Vec<Page>,
     /// Where to go after this pass.
     go: Option<Page>,
-    /// Counts the pages that were opened, so that each starts at its top.
+    /// Counts the views that were opened, so that each starts at its top.
     visits: u64,
-    show_hidden_devices: bool,
-    show_hidden_zones: bool,
-    // the state of the pages
-    lighting: Lighting,
-    profile_menu: ProfileMenu,
-    device: Option<DevicePage>,
-    conflicts: Conflicts,
+    /// The device the controls act on; none means everything.
+    chosen: Option<DeviceId>,
+    /// When the panel was closed.
+    closed: Option<Instant>,
+    // changes to the devices
+    changes: Changes,
+    /// Brightness before the light was turned off, of a device or (none) of everything.
+    levels: BTreeMap<Option<DeviceId>, u8>,
+    asking_to_save: Option<DeviceId>,
+    /// What went wrong last, and what is done.
+    error: Option<String>,
+    notice: Option<String>,
+    // the state of the views
+    picker: Picker,
+    effect: EffectEditor,
+    tiles: Tiles,
+    /// The devices that are left alone are shown.
+    unfolded: bool,
+    /// Devices that were left alone since the panel was opened: they stay in the list until it is closed.
+    stay: BTreeSet<DeviceId>,
+    leds: Option<Leds>,
+    programs: Programs,
     settings: Settings,
-    start_dialog: Option<StartDialog>,
-    /// The start dialog came up by itself; that happens once.
+    /// The view about programs opened by itself; that happens once.
     asked: bool,
-    toast: Option<(String, Instant)>,
     wish: Option<Wish>,
 }
 
 impl App {
-    /// The app over `core`, on the Lighting page.
+    /// The app over `core`, at its first view.
     pub fn new(core: Arc<Core>) -> Self {
         Self {
             devices: Rc::new(commands::device_list(&core.state)),
@@ -120,21 +125,25 @@ impl App {
             found: false,
             since: Instant::now(),
             scanning: false,
-            page: Page::Lighting,
-            back: Vec::new(),
-            forward: Vec::new(),
+            page: Page::Home,
             go: None,
             visits: 0,
-            show_hidden_devices: false,
-            show_hidden_zones: false,
-            lighting: Lighting::default(),
-            profile_menu: ProfileMenu::default(),
-            device: None,
-            conflicts: Conflicts::default(),
+            chosen: None,
+            closed: None,
+            changes: Changes::default(),
+            levels: BTreeMap::new(),
+            asking_to_save: None,
+            error: None,
+            notice: None,
+            picker: Picker::default(),
+            effect: EffectEditor::default(),
+            tiles: Tiles::default(),
+            unfolded: false,
+            stay: BTreeSet::new(),
+            leds: None,
+            programs: Programs::default(),
             settings: Settings::default(),
-            start_dialog: None,
             asked: false,
-            toast: None,
             wish: None,
             core,
         }
@@ -142,7 +151,7 @@ impl App {
 
     // ---- from other threads -----------------------------------------------------------------------------------------
 
-    /// Shows the window (another instance was started).
+    /// Shows the panel (another instance was started).
     pub fn show(&mut self) {
         self.wish = Some(Wish::Show);
     }
@@ -158,16 +167,15 @@ impl App {
         self.read_devices();
         self.read_profiles();
         self.core.job("cc-start-checks", start_checks, |app, scan| {
-            let ask = !scan.startup.is_empty() && !app.asked;
-            tracing::info!(
-                programs = scan.startup.len(),
-                ask,
-                "checked for programs that compete for the devices"
-            );
             app.take_scan(scan);
+            let suites = app.rival_suites();
+            let ask = suites > 0 && !app.asked;
+            tracing::info!(suites, ask, "checked for programs that compete for the devices");
             if ask {
                 app.asked = true;
-                app.review();
+                app.open(Page::Programs);
+                app.programs.by_itself = true;
+                app.closed = Some(Instant::now());
                 app.show();
             }
             app.check_for_updates();
@@ -196,7 +204,7 @@ impl App {
         }
     }
 
-    // ---- what the pages share ---------------------------------------------------------------------------------------
+    // ---- what the views share ---------------------------------------------------------------------------------------
 
     fn read_devices(&mut self) {
         self.devices = Rc::new(commands::device_list(&self.core.state));
@@ -215,6 +223,7 @@ impl App {
 
     fn read_profiles(&mut self) {
         self.profiles = commands::profiles(&self.core.state);
+        self.forget_tiles();
     }
 
     fn is_hidden(&self, id: &DeviceId) -> bool {
@@ -226,205 +235,66 @@ impl App {
         device.map_or_else(|| id.to_string(), |d| d.description.info.name.clone())
     }
 
-    /// Shows a message in the corner for a while.
-    fn say(&mut self, text: &str) {
-        self.toast = Some((text.to_owned(), Instant::now() + TOAST));
-    }
-
-    /// Opens the start dialog with the programs of the last scan.
-    fn review(&mut self) {
-        if let Some(scan) = &self.scan {
-            self.start_dialog = Some(StartDialog::new(&scan.startup));
-        }
-    }
-
-    // ---- pages ------------------------------------------------------------------------------------------------------
+    // ---- views ------------------------------------------------------------------------------------------------------
 
     fn open(&mut self, page: Page) {
         self.visits += 1;
+        (self.error, self.notice, self.programs.by_itself) = (None, None, false);
         match &page {
-            Page::Lighting => self.lighting.open(),
-            Page::Device(id) => self.open_device(&id.clone()),
-            Page::Conflicts => self.open_conflicts(),
+            Page::Home => {}
+            Page::Leds(id) => {
+                self.choose(Some(id.clone()));
+                self.leds = Some(Leds::new(id.clone()));
+            }
             Page::Settings => self.open_settings(),
+            Page::Programs => self.open_programs(),
         }
         self.page = page;
     }
 
+    /// The keys that work everywhere, and the way to another view.
     fn travel(&mut self, ui: &mut Ui) {
-        let mut key = Key::Back;
-        if ui.any_key(|k, _| {
-            key = k;
-            matches!(k, Key::Back | Key::Forward)
-        }) {
-            let (from, to) = if key == Key::Back {
-                (&mut self.back, &mut self.forward)
+        if ui.any_key(|k, _| k == Key::Back) && self.page != Page::Home {
+            self.go = Some(Page::Home);
+        }
+        if ui.any_key(|k, _| k == Key::Escape) {
+            if self.page == Page::Home {
+                ui.command(Command::Close);
             } else {
-                (&mut self.forward, &mut self.back)
-            };
-            if let Some(page) = from.pop() {
-                to.push(std::mem::replace(&mut self.page, page.clone()));
-                self.open(page);
+                self.go = Some(Page::Home);
             }
         }
+        if !ui.is_typing() && ui.any_key(|k, _| k == Key::Letter('z')) {
+            self.undo();
+        }
         if let Some(page) = self.go.take().filter(|p| *p != self.page) {
-            self.back.push(self.page.clone());
-            self.forward.clear();
             self.open(page);
         }
     }
 
-    fn sidebar(&mut self, ui: &mut Ui) {
-        let bar = Style::col()
-            .w(SIDEBAR)
-            .rigid()
-            .gap(24.0)
-            .bg(theme::SURFACE)
-            .line_right(theme::BORDER);
-        ui.boxed(bar.pads(0.0, 0.0, 0.0, 24.0), |ui| {
-            ui.boxed(
-                Style::row()
-                    .h(43.0)
-                    .gap(8.0)
-                    .pads(24.0, 16.0, 24.0, 0.0)
-                    .caption(),
-                |ui| {
-                    brand::icon(ui);
-                    // half a pixel up: that is the middle of the capitals
-                    ui.boxed(Style::row().pads(0.0, 0.0, 0.0, 1.0), |ui| {
-                        ui.text("CaseControl", LG.bold(), theme::TEXT);
-                    });
-                },
-            );
-            let nav = Access::new(Role::Navigation, "Pages");
-            ui.told(Id::NONE, Style::col().gap(4.0).pad2(12.0, 0.0), nav, |ui| {
-                for (page, icon, name) in [
-                    (Page::Lighting, &icons::LIGHTBULB, "Lighting"),
-                    (Page::Conflicts, &icons::SHIELD_ALERT, "Conflicts"),
-                    (Page::Settings, &icons::SETTINGS, "Settings"),
-                ] {
-                    let here =
-                        self.page == page || (page == Page::Lighting && matches!(self.page, Page::Device(_)));
-                    let id = ui.id(("page", name));
-                    if ui.clicked(id) {
-                        self.go = Some(page);
-                    }
-                    let (color, fill) = if here || ui.hovered(id) {
-                        (theme::TEXT, theme::RAISED)
-                    } else {
-                        (theme::TEXT_MUTED, theme::SURFACE)
-                    };
-                    let style = Style::row()
-                        .h(theme::CONTROL)
-                        .gap(8.0)
-                        .pad2(12.0, 0.0)
-                        .radius(RADIUS[1]);
-                    let access = Access::new(Role::Link, name).current(here);
-                    ui.told(id, style.bg(fill).click().focus(), access, |ui| {
-                        // under the middle of the app's icon
-                        ui.boxed(Style::row().size(brand::SIDE, ICON).rigid().center(), |ui| {
-                            ui.icon(icon, ICON, color);
-                        });
-                        ui.text(name, MD, color);
-                    });
-                }
-            });
-            ui.spring();
-            ui.boxed(Style::row().pad2(24.0, 0.0), |ui| {
-                ui.text(&format!("v{VERSION}"), SM, theme::TEXT_MUTED);
-            });
-        });
-    }
+    // ---- the panel on screen ----------------------------------------------------------------------------------------
 
-    /// The strip at the top that moves the window, with the window's own buttons.
-    fn title_strip(ui: &mut Ui) {
-        let strip = Style::row()
-            .h(theme::TITLEBAR)
-            .rigid()
-            .justify(Justify::End)
-            .caption();
-        ui.boxed(strip, |ui| {
-            if w::window_button(ui, "Minimise", &icons::MINUS, false) {
-                ui.command(Command::Minimize);
+    /// Shows the panel: where it was, if that was just now.
+    fn present(&mut self, win: &mut Control<'_>) {
+        if !win.visible() {
+            if self.closed.is_none_or(|t| t.elapsed() > SAME_PLACE) {
+                self.open(Page::Home);
+                self.choose(None);
+                self.asking_to_save = None;
+                self.tiles.stop_asking();
             }
-            let (name, icon) = if ui.maximized {
-                ("Restore", &icons::COPY)
-            } else {
-                ("Maximise", &icons::SQUARE)
-            };
-            if w::window_button(ui, name, icon, true) {
-                ui.command(Command::ToggleMaximize);
-            }
-            if w::window_button(ui, "Close", &icons::X, false) {
-                ui.command(Command::Close);
-            }
-        });
-    }
-
-    fn content(&mut self, ui: &mut Ui) {
-        let window = ui.size().0;
-        let side = if window >= ROOMY { 56.0 } else { 32.0 };
-        let most = match self.page {
-            Page::Lighting | Page::Device(_) => 1440.0,
-            Page::Conflicts | Page::Settings => 760.0,
-        };
-        let width = (window - SIDEBAR - 2.0 * side).min(most);
-        let id = ui.id(("page", self.visits));
-        ui.named(
-            id,
-            Style::col().fill().scroll().pads(side, 40.0, side, 40.0),
-            |ui| {
-                ui.boxed(Style::col().w(width), |ui| {
-                    self.autostart_hint(ui);
-                    match self.page {
-                        Page::Lighting => self.lighting_page(ui, width),
-                        Page::Device(_) => self.device_page(ui, width),
-                        Page::Conflicts => self.conflicts_page(ui, width),
-                        Page::Settings => self.settings_page(ui),
-                    }
-                });
-            },
-        );
-    }
-
-    /// Stands above every page while a competing program still starts with Windows (ADR 0001 #31).
-    fn autostart_hint(&mut self, ui: &mut Ui) {
-        let Some(scan) = self.scan.clone().filter(|_| self.start_dialog.is_none()) else {
-            return;
-        };
-        let names: Vec<_> = scan
-            .startup
-            .iter()
-            .filter(|p| p.autostart_on)
-            .map(|p| p.name.as_str())
-            .collect();
-        let (names, verb) = match names.split_last() {
-            None => return,
-            Some((last, [])) => ((*last).to_owned(), "starts"),
-            Some((last, rest)) => (format!("{} and {last}", rest.join(", ")), "start"),
-        };
-        let text = format!("{names} {verb} with Windows and can take over your devices.");
-        ui.boxed(Style::col().pads(0.0, 0.0, 0.0, 24.0), |ui| {
-            w::notice_with(ui, Tone::Warning, &text, &[], |ui| {
-                ui.boxed(Style::row(), |ui| {
-                    if Button::new("Review").small().show(ui) {
-                        self.review();
-                    }
-                });
-            });
-        });
-    }
-
-    fn show_toast(&mut self, ui: &mut Ui) {
-        let Some((text, until)) = &self.toast else {
-            return;
-        };
-        let until = *until;
-        if ui.now() >= until || w::toast(ui, text) {
-            self.toast = None;
-        } else {
-            ui.wake_at(until);
+            self.unfolded = false;
+            self.stay.clear();
         }
+        win.show();
+    }
+
+    fn dismiss(&mut self, win: &mut Control<'_>) {
+        if win.visible() {
+            self.closed = Some(Instant::now());
+            self.notice = None;
+        }
+        win.hide();
     }
 }
 
@@ -435,15 +305,15 @@ impl View for App {
             self.read_devices();
         }
         self.travel(ui);
-        ui.boxed(Style::row().align(Align::Stretch).fill(), |ui| {
-            self.sidebar(ui);
-            ui.boxed(Style::col().fill().min_w(0.0), |ui| {
-                Self::title_strip(ui);
-                self.content(ui);
-            });
-        });
-        self.start_dialog(ui);
-        self.show_toast(ui);
+        match self.page {
+            Page::Home => {
+                self.home_keys(ui);
+                self.home_page(ui);
+            }
+            Page::Leds(_) => self.leds_page(ui),
+            Page::Settings => self.settings_page(ui),
+            Page::Programs => self.programs_page(ui),
+        }
         if self.go.is_some() {
             ui.refresh();
         }
@@ -463,21 +333,32 @@ impl window::App for App {
     fn woken(&mut self, win: &mut Control<'_>) {
         self.hear();
         match self.wish.take() {
-            Some(Wish::Show) => win.show(),
+            Some(Wish::Show) => self.present(win),
             Some(Wish::Quit) => win.quit(),
             None if !win.visible() => window::give_back_memory(),
             None => {}
         }
     }
 
-    /// Closing hides the window; the app goes on in the notification area.
+    /// Closing hides the panel; the app goes on in the notification area.
     fn closing(&mut self, win: &mut Control<'_>) {
-        self.toast = None;
-        win.hide();
+        self.dismiss(win);
     }
 
-    fn tray_clicked(&mut self, win: &mut Control<'_>) {
-        win.show();
+    /// A click next to the panel closes it, but not while it waits for something the user was asked in another
+    /// window, such as Windows' permission prompt.
+    fn left(&mut self, win: &mut Control<'_>) {
+        if !self.programs.acting && !self.settings.before_sign_in {
+            self.dismiss(win);
+        }
+    }
+
+    fn tray_clicked(&mut self, win: &mut Control<'_>, open: bool) {
+        if open {
+            self.dismiss(win);
+        } else {
+            self.present(win);
+        }
     }
 
     fn tray_menu(&mut self) -> Vec<MenuItem> {
@@ -507,7 +388,7 @@ impl window::App for App {
             });
         }
         vec![
-            entry(SHOW, "Show"),
+            entry(SHOW, "Open"),
             MenuItem::Menu {
                 label: "Apply profile".to_owned(),
                 items,
@@ -521,15 +402,18 @@ impl window::App for App {
     fn tray_chosen(&mut self, win: &mut Control<'_>, id: u32) {
         type Run = Box<dyn FnOnce(&AppState) -> Result<(), String> + Send>;
         let run: Run = match id {
-            SHOW => return win.show(),
+            SHOW => return self.present(win),
             QUIT => return win.quit(),
-            RELEASE => Box::new(|state| commands::release_all(state).map(|_| ())),
+            RELEASE => {
+                self.remember(true);
+                Box::new(|state| commands::release_all(state).map(|_| ()))
+            }
             _ => {
                 let i = id.wrapping_sub(PROFILE) as usize;
                 let Some(name) = self.profiles.names.get(i).cloned() else {
                     return;
                 };
-                Box::new(move |state| profile_menu::switch_to(state, &name))
+                Box::new(move |state| tiles::switch_to(state, &name))
             }
         };
         self.core.job(
@@ -539,6 +423,7 @@ impl window::App for App {
                 if let Err(err) = done {
                     tracing::warn!(%err, "a choice in the icon's menu failed");
                 }
+                app.forget_changes();
                 app.read_devices();
                 app.read_profiles();
             },

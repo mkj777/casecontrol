@@ -16,40 +16,43 @@ pub struct Stage<V> {
     pub app: V,
     /// Its interface.
     pub ui: Ui,
+    /// Size of the picture in device pixels.
     size: (i32, i32),
     px: Vec<u32>,
     scene: Scene,
 }
 
 impl<V: View> Stage<V> {
-    /// Shows `app` in a window of `w` x `h` logical pixels at `scale`.
-    pub fn new(app: V, w: f32, h: f32, scale: f32) -> Self {
+    /// Shows `app` in a window `w` logical pixels wide and at most `most` high, at `scale`. Like the real one it gets
+    /// as high as the page asks for.
+    pub fn new(app: V, w: f32, most: f32, scale: f32) -> Self {
         let fonts = Fonts::new(scale).expect("DirectWrite is part of Windows");
-        let size = ((w * scale).round() as i32, (h * scale).round() as i32);
         let mut stage = Self {
             app,
-            ui: Ui::new(fonts, w, h),
-            size,
-            px: vec![0; (size.0 * size.1) as usize],
+            ui: Ui::new(fonts, w, most),
+            size: (0, 0),
+            px: Vec::new(),
             scene: Scene::default(),
         };
-        stage.ui.resize(&mut stage.app, w, h);
+        stage.ui.resize(&mut stage.app, w, most);
         stage
     }
 
-    /// Gives the window another size.
-    pub fn resize(&mut self, w: f32, h: f32) -> &mut Self {
-        let scale = self.ui.scale();
-        self.size = ((w * scale).round() as i32, (h * scale).round() as i32);
-        self.px = vec![0; (self.size.0 * self.size.1) as usize];
-        self.scene = Scene::default();
-        self.ui.resize(&mut self.app, w, h);
+    /// Gives the window another width and greatest height.
+    pub fn resize(&mut self, w: f32, most: f32) -> &mut Self {
+        self.ui.resize(&mut self.app, w, most);
         self
     }
 
     /// Sends an input.
     pub fn send(&mut self, event: Event) -> &mut Self {
         self.ui.event(&mut self.app, event);
+        self
+    }
+
+    /// Ends what is under way, as when the window goes.
+    pub fn finish(&mut self) -> &mut Self {
+        self.ui.finish(&mut self.app);
         self
     }
 
@@ -187,6 +190,10 @@ impl<V: View> Stage<V> {
 
     /// Paints what changed and returns the parts that did.
     pub fn paint(&mut self) -> Vec<IRect> {
+        if self.size != self.ui.pixels() {
+            self.size = self.ui.pixels();
+            self.px = vec![0; (self.size.0 * self.size.1) as usize];
+        }
         let scene = self.ui.scene(self.size.0, self.size.1);
         let changed = scene.changes(&self.scene);
         let stride = self.size.0 as usize;
@@ -303,6 +310,7 @@ mod tests {
                         placeholder: "Profile name",
                         w: 200.0,
                         font: theme::MD,
+                        small: false,
                         max: 8,
                         invalid: false,
                         disabled: false,
@@ -313,7 +321,7 @@ mod tests {
                         "Mode",
                         &[("Static", false), ("Wave", false), ("Off", true)],
                         self.picked,
-                        None,
+                        Align::Start,
                         false,
                     ) {
                         self.picked = i;
@@ -434,6 +442,24 @@ mod tests {
         // another window took the mouse
         s.send(Event::Cancel);
         assert_eq!(s.app.saved, [25.0]);
+    }
+
+    #[test]
+    fn what_is_under_way_when_the_window_goes_is_not_lost() {
+        let mut s = stage();
+        let r = s.place("Level").expect("the slider");
+        let (x, y, none) = (r.x + 8.0, r.y + r.h / 2.0, Mods::default());
+        s.send(Event::Move(x, y, none))
+            .send(Event::Down(Button::Left, x, y, none, 1))
+            .send(Event::Move(x + 50.0, y, none))
+            .finish();
+        assert_eq!(s.app.saved, [25.0]);
+        s.send(Event::Up(Button::Left, x + 50.0, y, none));
+        s.click("Rate");
+        s.key_with(Key::Letter('a'), false, true).type_text("30").finish();
+        assert_eq!(s.app.rate, 30);
+        s.finish();
+        assert_eq!((s.app.rate, s.app.saved.len()), (30, 1), "nothing is under way");
     }
 
     #[test]
@@ -575,6 +601,7 @@ mod tests {
             placeholder: "",
             w: 200.0,
             font: theme::MD,
+            small: false,
             max: 60,
             invalid: false,
             disabled: false,
@@ -700,6 +727,148 @@ mod tests {
         let changed = s.paint();
         let area: i32 = changed.iter().map(|r| r.w() * r.h()).sum();
         assert!(area > 0 && area < 750 * 500 / 8, "{changed:?}");
+    }
+
+    /// A panel: a bar on top that stays, content of some height, and a dialog.
+    #[derive(Default)]
+    struct Panel {
+        rows: f32,
+        level: u8,
+        ask: bool,
+    }
+
+    impl View for Panel {
+        fn view(&mut self, ui: &mut Ui) {
+            ui.boxed(Style::row().h(40.0).rigid(), |ui| w::title(ui, "Panel"));
+            ui.named(ui.id("rows"), Style::col().fill().scroll(), |ui| {
+                ui.space(0.0, self.rows);
+                let bar = w::Dimmer {
+                    name: "Brightness",
+                    percent: self.level,
+                    w: 300.0,
+                    disabled: false,
+                };
+                if let Some(s) = bar.show(ui) {
+                    self.level = s.value as u8;
+                    self.rows = s.value;
+                }
+            });
+            if self.ask {
+                w::confirm(ui, "Delete?", &["It is gone then."], "Delete", true, false);
+            }
+        }
+    }
+
+    fn panel(rows: f32) -> Stage<Panel> {
+        let app = Panel {
+            rows,
+            ..Panel::default()
+        };
+        Stage::new(app, 300.0, 400.0, 1.0)
+    }
+
+    #[test]
+    fn the_window_is_as_high_as_what_it_shows() {
+        let mut s = panel(100.0);
+        assert_eq!(s.ui.size(), (300.0, 180.0));
+        s.app.rows = 200.0;
+        assert_eq!(s.refresh().ui.size(), (300.0, 280.0));
+        s.app.rows = 10.0;
+        assert_eq!(s.refresh().ui.size(), (300.0, 90.0));
+        let picture = |s: &mut Stage<Panel>| {
+            s.paint();
+            s.size
+        };
+        assert_eq!(picture(&mut s), (300, 90));
+    }
+
+    #[test]
+    fn what_does_not_fit_on_the_screen_scrolls_between_what_stays() {
+        let mut s = panel(1000.0);
+        assert_eq!(s.ui.size(), (300.0, 400.0));
+        s.send(Event::Move(20.0, 200.0, Mods::default()));
+        s.send(Event::Wheel(20.0, 200.0, -100.0));
+        let bar = s.place("Brightness").expect("the bar");
+        assert_eq!((bar.y, bar.h), (360.0, 40.0));
+        assert_eq!(s.place("Panel").expect("the title").y, 10.0);
+    }
+
+    #[test]
+    fn the_window_keeps_its_height_while_something_is_dragged() {
+        let mut s = panel(0.0);
+        let (none, y) = (Mods::default(), 60.0);
+        s.send(Event::Move(30.0, y, none))
+            .send(Event::Down(Button::Left, 30.0, y, none, 1))
+            .send(Event::Move(150.0, 60.0, none));
+        assert_eq!((s.app.level, s.app.rows), (50, 50.0));
+        assert_eq!(s.ui.size().1, 80.0, "the bar would run away from the pointer");
+        s.send(Event::Up(Button::Left, 150.0, 60.0, none));
+        assert_eq!(s.ui.size().1, 130.0);
+    }
+
+    #[test]
+    fn a_dialog_makes_the_window_as_high_as_it_needs() {
+        let mut s = panel(0.0);
+        s.app.ask = true;
+        s.refresh();
+        let (dialog, size) = (s.place("Delete?").expect("the dialog"), s.ui.size());
+        assert!(size.1 > 120.0, "{size:?}");
+        assert!(
+            dialog.y >= 16.0 && dialog.bottom() <= size.1 - 16.0,
+            "{dialog:?} {size:?}"
+        );
+        s.app.ask = false;
+        assert_eq!(s.refresh().ui.size().1, 80.0);
+    }
+
+    #[test]
+    fn the_wheel_and_the_keys_change_a_brightness() {
+        let mut s = panel(1000.0);
+        s.app.level = 50;
+        for (notches, level) in [(1.0, 55), (-20.0, 0)] {
+            let (x, y) = s.middle("Brightness");
+            s.hover("Brightness").send(Event::Wheel(x, y, notches));
+            assert_eq!(s.app.level, level, "the page would scroll otherwise");
+        }
+        s.key(Key::Tab).key(Key::Right).key(Key::PageUp);
+        assert_eq!(s.app.level, 11);
+    }
+
+    #[test]
+    fn digits_are_keys_unless_text_is_typed() {
+        #[derive(Default)]
+        struct Page {
+            text: String,
+            seen: Vec<u8>,
+        }
+        impl View for Page {
+            fn view(&mut self, ui: &mut Ui) {
+                ui.any_key(|k, _| {
+                    let Key::Digit(n) = k else { return false };
+                    self.seen.push(n);
+                    true
+                });
+                let look = crate::field::FieldLook {
+                    name: "Name",
+                    placeholder: "",
+                    w: 200.0,
+                    font: theme::MD,
+                    small: true,
+                    max: 8,
+                    invalid: false,
+                    disabled: false,
+                };
+                ui.text_field(ui.id("Name"), &mut self.text, look);
+            }
+        }
+        let mut s = Stage::new(Page::default(), 300.0, 200.0, 1.0);
+        s.key(Key::Digit(3));
+        s.click("Name").key(Key::Digit(4)).type_text("4");
+        assert_eq!(
+            (s.app.seen.as_slice(), s.app.text.as_str()),
+            ([3].as_slice(), "4")
+        );
+        assert_eq!(s.place("Name").expect("the field").h, theme::CONTROL_SM);
     }
 
     #[test]

@@ -1,13 +1,12 @@
-//! Conflict scan results as the Conflicts page shows them. Actions are checked against a fresh scan in
+//! What a scan for other programs found, as the panel shows it. Actions are checked against a fresh scan in
 //! `conflict_actions` (so a list that is out of date cannot end a process that took over a pid).
 
-use std::collections::{BTreeMap, BTreeSet};
-
-use cc_conflicts::{AFFECTS_ALL, Finding, ScanReport, autostart_actions};
+use cc_config::ConflictSettings;
+use cc_conflicts::{AFFECTS_ALL, Class, Finding, ScanReport, Severity, autostart_actions};
 use cc_core::DeviceId;
 use cc_engine::DeviceView;
 
-use crate::startup::{CloseTarget, StartupConflicts, close_targets, remembered_start_type, startup_model};
+use crate::conflict_plan::{CloseTarget, close_targets, remembered_start_type};
 
 /// One of our devices a finding may interfere with.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,41 +24,39 @@ pub struct FindingView {
     pub finding: Finding,
     /// Detected devices whose family the finding lists in `affects` (all of them for `"all"`).
     pub affected_devices: Vec<AffectedDevice>,
-    /// The user ticked "Don't ask again" for it (it never shows in the start dialog).
+    /// The user switched off "Warn about it".
     pub dont_ask: bool,
-    /// What End process / Stop service can end: its processes in this session and its running Win32 services.
+    /// What "Close" ends: its processes in this session and its running Win32 services.
     pub close_targets: Vec<CloseTarget>,
-    /// At least one of its autostart items is on and can be turned off ("Turn off" on the Conflicts page).
+    /// At least one of its autostart items is on and can be turned off.
     pub autostart_on: bool,
-    /// At least one autostart item is off and can be turned back on ("Re-enable"): a switched-off Run / Startup
-    /// folder entry, or a service CaseControl set to Manual.
+    /// At least one autostart item is off and can be turned back on: a switched-off Run / Startup folder entry, or a
+    /// service CaseControl set to Manual.
     pub can_reenable: bool,
 }
 
-/// Result of a conflict scan for the pages.
-#[derive(Debug, Clone, PartialEq, Eq)]
+impl FindingView {
+    /// It runs, writes to the same kinds of devices, and can be closed. A driver that is still loaded without its
+    /// program does nothing on its own, and nothing could be done about it.
+    pub fn interferes(&self) -> bool {
+        let f = &self.finding;
+        let writes = f.severity == Severity::High || f.class == Class::Suite;
+        f.running && writes && !self.close_targets.is_empty()
+    }
+
+    /// A lighting suite that will interfere again: it starts with Windows.
+    pub fn comes_back(&self) -> bool {
+        self.finding.class == Class::Suite && self.autostart_on
+    }
+}
+
+/// Result of a conflict scan for the panel.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ConflictScan {
     /// Findings, running first, then by descending severity.
     pub findings: Vec<FindingView>,
     /// Scan sources that failed.
     pub errors: Vec<String>,
-    /// The start dialog model for this scan (empty when there is nothing to ask). Drives the persistent hint.
-    pub startup: StartupConflicts,
-}
-
-/// What a conflict view needs besides the scan.
-#[derive(Debug, Clone, Copy)]
-pub struct ViewContext<'a> {
-    /// Every controlled device (for the Conflicts page's "affects").
-    pub devices: &'a [KnownDevice],
-    /// Controlled devices the user did not hide (for the start dialog).
-    pub visible: &'a [KnownDevice],
-    /// `conflicts.dont_ask`.
-    pub dont_ask: &'a BTreeSet<String>,
-    /// `conflicts.previous_start_types`.
-    pub remembered: &'a BTreeMap<String, String>,
-    /// The app's Windows session (processes of other sessions are never offered for closing).
-    pub session: Option<u32>,
 }
 
 /// A device under our control, as far as conflict matching needs it.
@@ -96,32 +93,38 @@ pub fn affected_devices(finding: &Finding, devices: &[KnownDevice]) -> Vec<Affec
         .collect()
 }
 
-/// Builds what the page shows of a scan report.
-pub fn scan_view(report: &ScanReport, ctx: &ViewContext<'_>) -> ConflictScan {
+/// What the panel shows of `report`. Processes that are not in `session`, the app's Windows session, are never offered
+/// for closing.
+pub fn scan_view(
+    report: &ScanReport,
+    devices: &[KnownDevice],
+    settings: &ConflictSettings,
+    session: Option<u32>,
+) -> ConflictScan {
+    let remembered = |name: &str| remembered_start_type(&settings.previous_start_types, name);
     ConflictScan {
         findings: report
             .findings
             .iter()
             .map(|f| FindingView {
-                affected_devices: affected_devices(f, ctx.devices),
-                dont_ask: ctx.dont_ask.contains(&f.entry_id),
-                close_targets: close_targets(f, ctx.session),
+                affected_devices: affected_devices(f, devices),
+                dont_ask: settings.dont_ask.contains(&f.entry_id),
+                close_targets: close_targets(f, session),
                 autostart_on: f.autostart.iter().any(|i| i.can_turn_off()),
-                can_reenable: !autostart_actions(f, true, |name| remembered_start_type(ctx.remembered, name))
-                    .is_empty(),
+                can_reenable: !autostart_actions(f, true, remembered).is_empty(),
                 finding: f.clone(),
             })
             .collect(),
         errors: report.errors.clone(),
-        startup: startup_model(report, ctx.visible, ctx.dont_ask, ctx.session),
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+
     use cc_conflicts::{
-        Access, AutostartItem, AutostartLocation, Category, Class, Evidence, ServiceKind, ServiceState,
-        Severity, StartType,
+        Access, AutostartItem, AutostartLocation, Category, Evidence, ServiceKind, ServiceState, StartType,
     };
     use cc_core::family;
 
@@ -212,19 +215,13 @@ mod tests {
             findings: vec![sample_finding(&[family::LOGITECH])],
             errors: vec!["services: denied".into()],
         };
-        let devices = devices();
-        let dont_ask = BTreeSet::from(["ghub".to_owned()]);
-        let remembered = BTreeMap::from([("LGHUBUpdaterService".to_owned(), "auto".to_owned())]);
-        let ctx = ViewContext {
-            devices: &devices,
-            visible: &devices,
-            dont_ask: &dont_ask,
-            remembered: &remembered,
-            session: Some(1),
+        let settings = ConflictSettings {
+            dont_ask: BTreeSet::from(["ghub".to_owned()]),
+            previous_start_types: BTreeMap::from([("LGHUBUpdaterService".to_owned(), "auto".to_owned())]),
+            ..ConflictSettings::default()
         };
-        let scan = scan_view(&report, &ctx);
+        let scan = scan_view(&report, &devices(), &settings, Some(1));
         assert_eq!(scan.errors, ["services: denied"]);
-        assert!(scan.startup.is_empty(), "vendor tools never reach the dialog");
         let [f] = scan.findings.as_slice() else {
             panic!("one finding: {:?}", scan.findings);
         };
@@ -244,5 +241,40 @@ mod tests {
                 }
             ]
         );
+    }
+    #[test]
+    fn what_interferes_now_or_comes_back() {
+        let view = |finding: Finding| {
+            let report = ScanReport {
+                findings: vec![finding],
+                errors: vec![],
+            };
+            let scan = scan_view(&report, &devices(), &ConflictSettings::default(), Some(1));
+            let f = &scan.findings[0];
+            (f.interferes(), f.comes_back())
+        };
+        let tool = sample_finding(&[family::LOGITECH]);
+        assert_eq!(
+            view(tool.clone()),
+            (true, false),
+            "a maker's tool may start with Windows"
+        );
+        let mut suite = tool.clone();
+        suite.class = Class::Suite;
+        assert_eq!(view(suite.clone()), (true, true));
+
+        // closed: only a driver of it is still loaded
+        suite.evidence = vec![Evidence::Driver {
+            name: "SuiteDriver".into(),
+            state: ServiceState::Running,
+            path: None,
+        }];
+        assert_eq!(view(suite.clone()), (false, true));
+        suite.autostart.clear();
+        assert_eq!(view(suite), (false, false));
+
+        let mut quiet = tool;
+        quiet.severity = Severity::Medium;
+        assert_eq!(view(quiet), (false, false), "it only reads");
     }
 }

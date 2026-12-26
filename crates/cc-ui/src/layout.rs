@@ -334,8 +334,23 @@ impl Ui {
         (s.y * self.fonts.scale()).round() / self.fonts.scale()
     }
 
+    /// Places every box. The window gets as high as the page and the dialogs over it ask for; only while a button is
+    /// held down it keeps its height, so that nothing moves under the pointer.
     pub(crate) fn lay_out(&mut self) {
-        let (w, h) = self.size;
+        let w = self.size.0;
+        let mut asked = 0.0_f32;
+        for r in 0..self.roots.len() {
+            if let (i, Place::Window) = self.roots[r] {
+                asked = asked.max(self.place(i, w, None));
+            }
+        }
+        // whole device pixels, like the window
+        let px = self.fonts.scale();
+        self.asked = (asked.min(self.most) * px - EPS).ceil() / px;
+        if !self.is_pressed() || self.size.1 == 0.0 {
+            self.size.1 = self.asked;
+        }
+        let h = self.size.1;
         let window = Rect::new(0.0, 0.0, w, h);
         for r in 0..self.roots.len() {
             let (i, place) = self.roots[r];
@@ -357,7 +372,6 @@ impl Ui {
             let (x, y) = match place {
                 Place::Window => (0.0, 0.0),
                 Place::Point(x, y) => (x, y),
-                Place::Corner(d) => (w - own_w - d, h - own_h - d),
                 Place::Below(id, align, gap) => {
                     let a = self.rect(id).unwrap_or_default();
                     let x = if align == Align::End {

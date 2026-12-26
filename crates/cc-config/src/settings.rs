@@ -102,12 +102,12 @@ impl Default for Settings {
 pub struct ConflictSettings {
     /// Probe `127.0.0.1:6742` for a running OpenRGB SDK server. Off by default (the only socket use in the app).
     pub check_openrgb_port: bool,
-    /// Catalogue ids of the programs the start dialog no longer asks about (ADR 0001 #31). They still show on the
-    /// Conflicts page. Written only when not empty.
+    /// Catalogue ids of the programs CaseControl does not warn about (ADR 0001 #31). They still are in the list of
+    /// programs. Written only when not empty.
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub dont_ask: BTreeSet<String>,
-    /// Start type a service had before CaseControl set it to Manual ("Turn off autostart"), keyed by service name,
-    /// so "Re-enable" restores exactly it. Values are lower-case start type names (`"auto"`, ...). An entry is
+    /// Start type a service had before CaseControl set it to Manual (keeping it from starting with Windows), keyed by
+    /// service name, so that switching it on again restores exactly it. Values are lower-case start type names (`"auto"`, ...). An entry is
     /// removed once the service was re-enabled. Written only when not empty.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub previous_start_types: BTreeMap<String, String>,

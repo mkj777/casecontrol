@@ -366,12 +366,9 @@ impl<'a> Canvas<'a> {
                     1.0
                 };
                 if cover > 0.0 {
-                    let i = self.index(x, y);
-                    self.px[i] = over(
-                        self.px[i],
-                        at((x - r.l) as f32 / w, v).0 & 0xFF_FFFF,
-                        (cover * 255.0) as u32,
-                    );
+                    let (i, c) = (self.index(x, y), at((x - r.l) as f32 / w, v));
+                    let a = (cover * c.a() as f32) as u32;
+                    self.px[i] = over(self.px[i], c.0 & 0xFF_FFFF, a);
                 }
             }
         }

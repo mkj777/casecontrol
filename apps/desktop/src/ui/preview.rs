@@ -1,9 +1,8 @@
-//! The picture of a device's LEDs in their current colours: a key grid, rows of dots, or one large lamp for a zone
-//! that lights as one. Small on the Lighting page; large on the device page, with zone names, where LEDs are selected
-//! (ADR 0001 #22, #28, #45).
+//! The picture of a device's LEDs in their current colours, where single ones are selected (ADR 0001 #22, #28, #50):
+//! a key grid, rows of dots, or one lamp for a zone that lights as one.
 //!
-//! Without colours (a device that shows its own light and cannot say which) the lamps are empty outlines, never
-//! made-up colours. Zones that are only white are drawn white at the level of their colour times the brightness.
+//! Without colours (an effect, or a device that shows its own light) the lamps are empty outlines, never made-up
+//! colours. Zones that are only white are drawn white at the level of their colour.
 
 use std::collections::BTreeSet;
 use std::ops::Range;
@@ -13,43 +12,25 @@ use cc_ui::geom::{Color, Rect};
 use cc_ui::style::{Cursor, Style};
 use cc_ui::theme::{self, ROUND, SM};
 use cc_ui::ui::{Access, Draw, Id, Phase, Role, Ui};
+use cc_ui::widgets::{self as w, NumberField};
 
-use super::color::paint;
-use super::model::{self, Status};
-use super::parts::{DIMMED, status_icon};
+use super::color::lamp as glow;
+use super::model;
+use super::parts::DIMMED;
 use super::select::{self, Selection, Sweep};
 
-/// Sizes of one of the two pictures, in logical pixels.
-struct Look {
-    dot: (f32, f32),
-    dot_gap: f32,
-    key: f32,
-    key_gap: f32,
-    key_radius: f32,
-    zone_gap: f32,
-    centred: bool,
-}
-
-const SMALL: Look = Look {
-    dot: (12.0, 20.0),
-    dot_gap: 4.0,
-    key: 28.0,
-    key_gap: 2.0,
-    // larger corners would turn small keys into dots
-    key_radius: 3.0,
-    zone_gap: 12.0,
-    centred: false,
-};
-
-const LARGE: Look = Look {
-    dot: (14.0, 28.0),
-    dot_gap: 8.0,
-    key: 56.0,
-    key_gap: 4.0,
-    key_radius: 6.0,
-    zone_gap: 24.0,
-    centred: true,
-};
+/// Least and greatest diameter of the dots of a row, and the room between them.
+const DOT: (f32, f32) = (10.0, 24.0);
+const DOT_GAP: f32 = 5.0;
+/// Greatest side of a key, and the room between keys.
+const KEY: f32 = 44.0;
+const KEY_GAP: f32 = 3.0;
+/// Size of the lamp of a zone that lights as one: on its own, and in the line of its zone.
+const LAMP: (f32, f32) = (96.0, 28.0);
+const CHIP: (f32, f32) = (72.0, 18.0);
+/// Room between two zones, and between two that are only a line.
+const ZONE_GAP: f32 = 14.0;
+const LINE_GAP: f32 = 4.0;
 
 /// The LEDs drawn as one shape, and where in the zone.
 #[derive(Debug, Clone, PartialEq)]
@@ -64,6 +45,8 @@ struct Lamps {
     all: Vec<Lamp>,
     radius: f32,
     h: f32,
+    /// They stand in the line of their zone, this wide.
+    chip: Option<f32>,
 }
 
 impl Lamps {
@@ -72,78 +55,77 @@ impl Lamps {
     }
 }
 
-impl Look {
-    /// Places the lamps of `zone` in the width `w`. `alone`: the device has no other zone. All lamps of a zone get the
-    /// same number of device pixels, and so do the gaps, so that none looks different from its neighbour.
-    fn lay_out(&self, desc: &DeviceDescription, zone: &Zone, w: f32, alone: bool, scale: f32) -> Lamps {
-        let leds = model::leds(desc, zone);
-        let px = |v: f32| (v * scale + 0.01).floor();
-        let room = px(w);
-        let left = |used: f32| {
-            if self.centred {
-                ((room - used) / 2.0).floor().max(0.0)
-            } else {
-                0.0
+/// Places the lamps of `zone` in the width `w`. All lamps of a zone get the same number of device pixels, and so do the
+/// gaps, so that none looks different from its neighbour. `line`: the zone has a line with its name.
+fn lay_out(desc: &DeviceDescription, zone: &Zone, w: f32, scale: f32, line: bool) -> Lamps {
+    let leds = model::leds(desc, zone);
+    let px = |v: f32| (v * scale + 0.01).floor();
+    let room = px(w);
+    let left = |used: f32| ((room - used) / 2.0).floor().max(0.0);
+    let lamp = |leds: Range<usize>, x: f32, y: f32, w: f32, h: f32| Lamp {
+        leds,
+        at: Rect::new(x / scale, y / scale, w / scale, h / scale),
+    };
+    match &zone.kind {
+        ZoneKind::Matrix { width, map, .. } => {
+            let n = (*width as usize).max(1);
+            let gap = px(KEY_GAP);
+            let gaps = gap * (n - 1) as f32;
+            let side = ((room.min(px(n as f32 * KEY)) - gaps) / n as f32)
+                .floor()
+                .max(1.0);
+            let x0 = left(side * n as f32 + gaps);
+            let place = |(i, led): (usize, &Option<u32>)| {
+                let led = leds.start + led.map(|l| l as usize)?;
+                let (x, y) = ((i % n) as f32 * (side + gap), (i / n) as f32 * (side + gap));
+                let inside = leds.contains(&led);
+                inside.then(|| lamp(led..led + 1, x0 + x, y, side, side))
+            };
+            let rows = map.len().div_ceil(n) as f32;
+            Lamps {
+                all: map.iter().enumerate().filter_map(place).collect(),
+                radius: 4.0,
+                h: (rows * (side + gap) - gap).max(0.0) / scale,
+                chip: None,
             }
-        };
-        let lamp = |leds: Range<usize>, x: f32, y: f32, w: f32, h: f32| Lamp {
-            leds,
-            at: Rect::new(x / scale, y / scale, w / scale, h / scale),
-        };
-        match &zone.kind {
-            ZoneKind::Matrix { width, map, .. } => {
-                let n = (*width as usize).max(1);
-                let gap = px(self.key_gap);
-                let gaps = gap * (n - 1) as f32;
-                let side = ((room.min(px(n as f32 * self.key)) - gaps) / n as f32)
-                    .floor()
-                    .max(1.0);
-                let x0 = left(side * n as f32 + gaps);
-                let place = |(i, led): (usize, &Option<u32>)| {
-                    let led = leds.start + led.map(|l| l as usize)?;
-                    let (x, y) = ((i % n) as f32 * (side + gap), (i / n) as f32 * (side + gap));
-                    leds.contains(&led)
-                        .then(|| lamp(led..led + 1, x0 + x, y, side, side))
-                };
-                let rows = map.len().div_ceil(n) as f32;
-                Lamps {
-                    all: map.iter().enumerate().filter_map(place).collect(),
-                    radius: self.key_radius,
-                    h: (rows * (side + gap) - gap).max(0.0) / scale,
-                }
+        }
+        ZoneKind::Single if line => {
+            let (w, h) = (px(CHIP.0), px(CHIP.1));
+            Lamps {
+                all: vec![lamp(leds, 0.0, 0.0, w, h)],
+                radius: 5.0,
+                h: h / scale,
+                chip: Some(w / scale),
             }
-            ZoneKind::Single => {
-                let (w, radius) = match (self.centred, alone) {
-                    (true, _) => ((0.24 * w).clamp(96.0, 160.0), theme::RADIUS[1]),
-                    (false, true) => (w.min(192.0), theme::RADIUS[1]),
-                    (false, false) => (64.0, theme::RADIUS[0]),
-                };
-                let (w, h) = (px(w), px(w / 2.0));
-                Lamps {
-                    all: vec![lamp(leds, left(w), 0.0, w, h)],
-                    radius,
-                    h: h / scale,
-                }
+        }
+        ZoneKind::Single => {
+            let (w, h) = (px(LAMP.0), px(LAMP.1));
+            Lamps {
+                all: vec![lamp(leds, left(w), 0.0, w, h)],
+                radius: theme::RADIUS[0],
+                h: h / scale,
+                chip: None,
             }
-            ZoneKind::Linear => {
-                let n = leds.len();
-                let gap = px(self.dot_gap);
-                let share = (room - n.saturating_sub(1) as f32 * gap) / n.max(1) as f32;
-                let dot = share.floor().clamp(px(self.dot.0), px(self.dot.1));
-                let in_row = (((room + gap) / (dot + gap)).floor() as usize).max(1);
-                let place = |i: usize| {
-                    let (row, col) = (i / in_row, i % in_row);
-                    let there = (n - row * in_row).min(in_row) as f32;
-                    let x = left(there * (dot + gap) - gap) + col as f32 * (dot + gap);
-                    let led = leds.start + i;
-                    lamp(led..led + 1, x, row as f32 * (dot + gap), dot, dot)
-                };
-                let rows = n.div_ceil(in_row) as f32;
-                Lamps {
-                    all: (0..n).map(place).collect(),
-                    radius: ROUND,
-                    h: (rows * (dot + gap) - gap).max(0.0) / scale,
-                }
+        }
+        ZoneKind::Linear => {
+            let n = leds.len();
+            let gap = px(DOT_GAP);
+            let share = (room - n.saturating_sub(1) as f32 * gap) / n.max(1) as f32;
+            let dot = share.floor().clamp(px(DOT.0), px(DOT.1));
+            let in_row = (((room + gap) / (dot + gap)).floor() as usize).max(1);
+            let place = |i: usize| {
+                let (row, col) = (i / in_row, i % in_row);
+                let there = (n - row * in_row).min(in_row) as f32;
+                let x = left(there * (dot + gap) - gap) + col as f32 * (dot + gap);
+                let led = leds.start + i;
+                lamp(led..led + 1, x, row as f32 * (dot + gap), dot, dot)
+            };
+            let rows = n.div_ceil(in_row) as f32;
+            Lamps {
+                all: (0..n).map(place).collect(),
+                radius: ROUND,
+                h: (rows * (dot + gap) - gap).max(0.0) / scale,
+                chip: None,
             }
         }
     }
@@ -164,77 +146,80 @@ pub struct Pick<'a> {
     pub stroke: &'a mut Option<Stroke>,
 }
 
+/// What was asked of a zone in its line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Asked {
+    /// Its light on or off.
+    On(usize, bool),
+    /// Another number of LEDs.
+    Leds(usize, usize),
+}
+
 /// What a picture shows.
 #[derive(Debug)]
 pub struct Preview<'a> {
     pub desc: &'a DeviceDescription,
     /// One colour per LED, if it is known what the device shows.
     pub colors: Option<&'a [Rgb]>,
-    /// The hidden zones.
-    pub hidden: &'a BTreeSet<usize>,
-    /// How bright zones that are only white are, from 0 to 1.
-    pub intensity: f32,
+    /// Zones are selected as a whole.
+    pub by_zone: bool,
+    /// The zones whose light is off.
+    pub dark: &'a BTreeSet<usize>,
+    /// How bright the light is, from 0 to 1.
+    pub level: f32,
     /// Width of the picture.
     pub w: f32,
+    /// Nothing about the zones can be changed now.
+    pub disabled: bool,
+}
+
+/// A zone in the picture.
+#[derive(Debug)]
+struct Shown<'z> {
+    index: usize,
+    zone: &'z Zone,
+    /// What it is called on screen.
+    name: String,
+    dark: bool,
+    id: Id,
+    /// It has a line with its name.
+    line: bool,
+    lamps: Lamps,
 }
 
 impl Preview<'_> {
-    /// The small picture, without the hidden zones.
-    pub fn small(&self, ui: &mut Ui) {
-        let zones = self.desc.zones.iter().enumerate();
-        let shown: Vec<_> = zones.filter(|(i, _)| !self.hidden.contains(i)).collect();
-        ui.boxed(Style::col().gap(SMALL.zone_gap), |ui| {
-            for (_, zone) in &shown {
-                let lamps = SMALL.lay_out(self.desc, zone, self.w, shown.len() == 1, ui.scale());
-                if lamps.all.is_empty() {
-                    no_leds(ui, zone);
-                    continue;
-                }
-                let shapes = self.shapes(zone, &lamps, None, None);
-                ui.draw(Id::NONE, Style::row().h(lamps.h), None, shapes);
-            }
-        });
-    }
-
-    /// The large picture. Returns the zone whose menu was asked for and where.
-    pub fn large(
-        &self,
-        ui: &mut Ui,
-        show_hidden: bool,
-        mut pick: Option<Pick<'_>>,
-    ) -> Option<(usize, (f32, f32))> {
-        struct Shown<'z> {
-            index: usize,
-            zone: &'z Zone,
-            hidden: bool,
-            id: Id,
-            lamps: Lamps,
-        }
+    /// Adds the picture. Returns what was asked of a zone.
+    pub fn show(&self, ui: &mut Ui, mut pick: Option<Pick<'_>>) -> Option<Asked> {
         let mut zones = Vec::new();
         for (index, zone) in self.desc.zones.iter().enumerate() {
-            let hidden = self.hidden.contains(&index);
-            if !hidden || show_hidden {
-                zones.push(Shown {
-                    index,
-                    zone,
-                    hidden,
-                    id: ui.id(("zone", index)),
-                    lamps: LARGE.lay_out(self.desc, zone, self.w, false, ui.scale()),
-                });
-            }
+            let dark = self.dark.contains(&index);
+            // a device that is one row or grid needs no line about it
+            let line = self.desc.zones.len() > 1 || dark || zone.resizable.is_some();
+            zones.push(Shown {
+                index,
+                zone,
+                name: model::zone_label(&zone.name),
+                dark,
+                id: ui.id(("zone", index)),
+                line,
+                lamps: lay_out(self.desc, zone, self.w, ui.scale(), line),
+            });
         }
         if let Some(pick) = &mut pick {
             // LEDs at a point in the window
             let find = |ui: &Ui, (x, y): (f32, f32)| {
-                zones.iter().filter(|z| !z.hidden).find_map(|z| {
+                zones.iter().filter(|z| !z.dark).find_map(|z| {
                     let r = ui.rect(z.id.with("lamps"))?;
-                    z.lamps
-                        .at(x - r.x, y - r.y)
-                        .map(|l| l.leds.clone())
-                        .filter(|l| !l.is_empty())
+                    let lamp = z.lamps.at(x - r.x, y - r.y)?;
+                    let leds = if self.by_zone {
+                        model::leds(self.desc, z.zone)
+                    } else {
+                        lamp.leds.clone()
+                    };
+                    Some(leds).filter(|l| !l.is_empty())
                 })
             };
-            for z in zones.iter().filter(|z| !z.hidden) {
+            for z in zones.iter().filter(|z| !z.dark) {
                 let lamps = z.id.with("lamps");
                 let Some(d) = ui.drag(lamps) else {
                     continue;
@@ -263,94 +248,101 @@ impl Preview<'_> {
                 }
             }
         }
-        let mut menu = None;
-        ui.boxed(Style::col().gap(LARGE.zone_gap), |ui| {
-            for z in &zones {
-                if let Some(at) = ui.menu_asked(z.id) {
-                    menu = Some((z.index, at));
+        let mut asked = None;
+        ui.boxed(Style::col(), |ui| {
+            for (i, z) in zones.iter().enumerate() {
+                if i > 0 {
+                    let lines = [&zones[i - 1], z].iter().all(|z| z.lamps.chip.is_some());
+                    ui.space(0.0, if lines { LINE_GAP } else { ZONE_GAP });
                 }
-                let access = Access::new(Role::Group, z.zone.name.as_str());
-                // keys stand close to each other and to their name
-                let gap = if matches!(z.zone.kind, ZoneKind::Matrix { .. }) {
-                    LARGE.key_gap
-                } else {
-                    LARGE.dot_gap
-                };
-                ui.told(z.id, Style::col().gap(gap).hit().menu(), access, |ui| {
-                    let mut pick = pick.as_mut().filter(|_| !z.hidden);
-                    self.head(ui, z.zone, z.hidden, pick.as_mut().map(|p| &mut *p.selection));
-                    let selection = pick.map(|p| &*p.selection);
-                    self.lamps(ui, z.id.with("lamps"), z.zone, &z.lamps, z.hidden, selection);
+                let access = Access::new(Role::Group, z.name.as_str());
+                ui.told(z.id, Style::col().gap(6.0), access, |ui| {
+                    let mut pick = pick.as_mut().filter(|_| !z.dark);
+                    if z.line {
+                        let selection = pick.as_mut().map(|p| &mut *p.selection);
+                        asked = self.head(ui, z, selection).or(asked);
+                    }
+                    if z.lamps.chip.is_none() {
+                        self.lamps(ui, z, pick.map(|p| &*p.selection));
+                    }
                 });
             }
         });
-        menu
+        asked
     }
 
-    /// The name above a zone. While LEDs can be selected it selects all of the zone.
-    fn head(&self, ui: &mut Ui, zone: &Zone, hidden: bool, selection: Option<&mut Selection>) {
-        ui.boxed(Style::row().center().gap(12.0).min_h(theme::CONTROL_SM), |ui| {
-            let Some(selection) = selection else {
-                let fade = if hidden { DIMMED } else { 1.0 };
-                ui.boxed(Style::row().min_w(0.0).fade(fade), |ui| {
-                    ui.text_cut(&zone.name, SM, theme::TEXT_MUTED);
-                });
-                if hidden {
-                    status_icon(ui, "zone", Status::Hidden);
+    /// The line above a zone: its name, which selects all of it, its lamp if it is only one, how many LEDs hang on it,
+    /// and its switch.
+    fn head(&self, ui: &mut Ui, z: &Shown<'_>, mut selection: Option<&mut Selection>) -> Option<Asked> {
+        let (index, zone, dark) = (z.index, z.zone, z.dark);
+        let mut asked = None;
+        ui.boxed(Style::row().gap(10.0).min_h(theme::CONTROL_SM), |ui| {
+            let fade = if dark { DIMMED } else { 1.0 };
+            let name = Style::row().fill().min_w(0.0).fade(fade);
+            ui.boxed(name, |ui| match selection.as_deref_mut() {
+                None => ui.text_cut(&z.name, SM, theme::TEXT_MUTED),
+                Some(selection) => {
+                    let id = ui.id("name");
+                    if ui.clicked(id) {
+                        let ctrl = ui.mods().ctrl;
+                        select::zone(selection, model::leds(self.desc, zone), ctrl);
+                    }
+                    let color = if ui.hovered(id) {
+                        theme::TEXT
+                    } else {
+                        theme::TEXT_MUTED
+                    };
+                    let style = Style::row().h(theme::CONTROL_SM).min_w(0.0).radius(4.0);
+                    let name = format!("Select {} (Ctrl-click to add)", z.name);
+                    let access = Access::new(Role::Button, name.as_str());
+                    ui.told(id, style.hit().click().focus(), access, |ui| {
+                        ui.text_cut(&z.name, SM, color)
+                    });
+                    ui.name_tip(id, &name);
                 }
-                return;
-            };
-            let id = ui.id("name");
-            if ui.clicked(id) {
-                let ctrl = ui.mods().ctrl;
-                select::zone(selection, model::leds(self.desc, zone), ctrl);
-            }
-            let color = if ui.hovered(id) {
-                theme::TEXT
-            } else {
-                theme::TEXT_MUTED
-            };
-            let style = Style::row()
-                .h(theme::CONTROL_SM)
-                .pad2(12.0, 0.0)
-                .min_w(0.0)
-                .radius(theme::RADIUS[1])
-                .hit()
-                .click()
-                .focus();
-            let name = format!("Select {} (Ctrl-click to add)", zone.name);
-            ui.told(id, style, Access::new(Role::Button, name.as_str()), |ui| {
-                ui.text(&zone.name, SM, color);
             });
-            ui.name_tip(id, &name);
+            if z.lamps.chip.is_some() {
+                self.lamps(ui, z, selection.as_deref());
+            }
+            if let Some(range) = &zone.resizable {
+                let field = NumberField {
+                    name: &format!("LED count of {}", z.name),
+                    value: zone.len as i64,
+                    min: *range.start() as i64,
+                    max: *range.end() as i64,
+                    disabled: self.disabled || dark,
+                };
+                if let Some(len) = field.show(ui) {
+                    asked = Some(Asked::Leds(index, len as usize));
+                }
+            }
+            if let Some(on) = w::toggle(ui, &format!("{} on", z.name), !dark, self.disabled) {
+                asked = Some(Asked::On(index, on));
+            }
         });
+        asked
     }
 
-    fn lamps(
-        &self,
-        ui: &mut Ui,
-        id: Id,
-        zone: &Zone,
-        lamps: &Lamps,
-        hidden: bool,
-        selection: Option<&Selection>,
-    ) {
+    fn lamps(&self, ui: &mut Ui, z: &Shown<'_>, selection: Option<&Selection>) {
+        let (id, zone, lamps, dark) = (z.id.with("lamps"), z.zone, &z.lamps, z.dark);
         if lamps.all.is_empty() {
-            ui.boxed(Style::row().center(), |ui| no_leds(ui, zone));
             return;
         }
         let over = ui
             .pointer_in(id)
             .and_then(|(x, y)| lamps.at(x, y))
-            .filter(|_| !hidden);
+            .filter(|_| !dark);
         let mut style = Style::col().h(lamps.h).hit().track();
-        if hidden {
+        if let Some(w) = lamps.chip {
+            style = style.w(w).rigid();
+        }
+        if dark {
             style = style.fade(DIMMED);
         }
         if selection.is_some() {
             style = style.drag();
         }
-        let shapes = self.shapes(zone, lamps, over.filter(|_| selection.is_some()), selection);
+        let shapes = self.shapes(zone, lamps, dark, over.filter(|_| selection.is_some()), selection);
         ui.named(id, style, |ui| {
             ui.draw(Id::NONE, Style::row().cover(), None, shapes);
             // the lamp under the pointer: its name, and the hand where it can be selected
@@ -378,15 +370,18 @@ impl Preview<'_> {
         &self,
         zone: &Zone,
         lamps: &Lamps,
+        dark: bool,
         over: Option<&Lamp>,
         selection: Option<&Selection>,
     ) -> Vec<Draw> {
         let mut out = Vec::with_capacity(lamps.all.len());
         for lamp in &lamps.all {
-            let color = self
-                .colors
-                .map(|all| all.get(lamp.leds.start).copied().unwrap_or(Rgb::BLACK));
-            let fill = color.map_or(Color::CLEAR, |c| self.light(zone, c));
+            let color = self.colors.map(|all| match all.get(lamp.leds.start) {
+                Some(c) if zone.brightness_only => Rgb::new(c.intensity(), c.intensity(), c.intensity()),
+                Some(c) if !dark => *c,
+                _ => Rgb::BLACK,
+            });
+            let fill = color.map_or(Color::CLEAR, |c| glow(c, self.level));
             let line = if over == Some(lamp) {
                 theme::TEXT_MUTED
             } else if color.is_none() {
@@ -414,23 +409,6 @@ impl Preview<'_> {
             out.push(Draw::Shape(ring, radius, Color::CLEAR, 2.0, theme::TEXT, false));
         }
         out
-    }
-
-    /// How an LED of the colour `c` looks.
-    fn light(&self, zone: &Zone, c: Rgb) -> Color {
-        let c = if zone.brightness_only {
-            let v = (f32::from(c.intensity()) * self.intensity.clamp(0.0, 1.0)).round() as u8;
-            Rgb::new(v, v, v)
-        } else {
-            c
-        };
-        if c == Rgb::BLACK { theme::LED_OFF } else { paint(c) }
-    }
-}
-
-fn no_leds(ui: &mut Ui, zone: &Zone) {
-    if matches!(zone.kind, ZoneKind::Linear) {
-        ui.text("No LEDs", SM, theme::TEXT_MUTED);
     }
 }
 
@@ -491,37 +469,26 @@ mod tests {
     #[test]
     fn a_row_shares_the_width_and_wraps_where_dots_get_too_small() {
         let mut d = device();
-        let row = |d: &DeviceDescription, look: &Look, w| look.lay_out(d, &d.zones[0], w, false, 1.0);
-        let wide = row(&d, &LARGE, 400.0);
-        assert_eq!(
-            wide.all[0].at,
-            Rect::new(132.0, 0.0, 28.0, 28.0),
-            "as large as they get, centred"
-        );
-        assert_eq!(wide.h, 28.0);
-        let tight = row(&d, &SMALL, 72.0);
-        assert_eq!(tight.all[3].at, Rect::new(57.0, 0.0, 15.0, 15.0));
+        let row = |d: &DeviceDescription, w| lay_out(d, &d.zones[0], w, 1.0, true);
+        let wide = row(&d, 400.0);
+        let first = Rect::new(144.0, 0.0, 24.0, 24.0);
+        assert_eq!(wide.all[0].at, first, "as large as they get, centred");
+        assert_eq!(wide.h, 24.0);
         d.zones[0].len = 9;
-        let long = row(&d, &LARGE, 100.0);
-        assert_eq!(
-            long.all.iter().filter(|l| l.at.y == 0.0).count(),
-            4,
-            "4 dots of 14 and their gaps"
-        );
-        assert_eq!(
-            (long.all[8].at.x, long.all[8].at.y),
-            (43.0, 44.0),
-            "the last one is centred"
-        );
-        assert_eq!(long.h, 58.0);
+        let long = row(&d, 100.0);
+        let above = long.all.iter().filter(|l| l.at.y == 0.0).count();
+        assert_eq!(above, 7, "dots of 10 and their gaps");
+        let last = (long.all[8].at.x, long.all[8].at.y);
+        assert_eq!(last, (52.0, 15.0), "the last ones are centred");
+        assert_eq!(long.h, 25.0);
         d.zones[0].len = 0;
-        assert_eq!(row(&d, &LARGE, 100.0).all, []);
+        assert_eq!(row(&d, 100.0).all, []);
     }
 
     #[test]
     fn a_grid_keeps_its_gaps_and_its_largest_key() {
         let d = device();
-        let grid = LARGE.lay_out(&d, &d.zones[1], 400.0, false, 1.0);
+        let grid = lay_out(&d, &d.zones[1], 400.0, 1.0, true);
         let at: Vec<_> = grid
             .all
             .iter()
@@ -530,14 +497,14 @@ mod tests {
         assert_eq!(
             at,
             [
-                (4, 144.0, 0.0, 54.0),
-                (5, 144.0, 58.0, 54.0),
-                (6, 202.0, 58.0, 54.0)
+                (4, 156.0, 0.0, 42.0),
+                (5, 156.0, 45.0, 42.0),
+                (6, 201.0, 45.0, 42.0)
             ]
         );
-        assert_eq!(grid.h, 112.0);
+        assert_eq!(grid.h, 87.0);
         // all keys have the same size, whatever the scale
-        let grid = SMALL.lay_out(&d, &d.zones[1], 33.3, false, 1.25);
+        let grid = lay_out(&d, &d.zones[1], 33.3, 1.25, true);
         for l in &grid.all {
             let (x, w) = (l.at.x * 1.25, l.at.w * 1.25);
             assert!(
@@ -547,30 +514,24 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_single_zone_is_large_when_it_is_the_only_one() {
-        let d = device();
-        let single = |look: &Look, w, alone| look.lay_out(&d, &d.zones[2], w, alone, 1.0).all[0].at;
-        assert_eq!(single(&SMALL, 300.0, true), Rect::new(0.0, 0.0, 192.0, 96.0));
-        assert_eq!(single(&SMALL, 300.0, false), Rect::new(0.0, 0.0, 64.0, 32.0));
-        assert_eq!(single(&LARGE, 500.0, true), Rect::new(190.0, 0.0, 120.0, 60.0));
-    }
-
+    #[derive(Debug)]
     struct App {
         desc: DeviceDescription,
         selection: Selection,
         stroke: Option<Stroke>,
-        hidden: BTreeSet<usize>,
-        menu: Option<usize>,
+        dark: BTreeSet<usize>,
+        by_zone: bool,
+        asked: Option<Asked>,
     }
 
-    fn stage(hidden: &[usize]) -> Stage<impl cc_ui::ui::View> {
+    fn stage(dark: &[usize]) -> Stage<App> {
         let app = App {
             desc: device(),
             selection: Selection::new(),
             stroke: None,
-            hidden: hidden.iter().copied().collect(),
-            menu: None,
+            dark: dark.iter().copied().collect(),
+            by_zone: false,
+            asked: None,
         };
         Stage::new(app, 400.0, 400.0, 1.0)
     }
@@ -580,18 +541,23 @@ mod tests {
             let preview = Preview {
                 desc: &self.desc,
                 colors: None,
-                hidden: &self.hidden,
-                intensity: 1.0,
+                by_zone: self.by_zone,
+                dark: &self.dark,
+                level: 1.0,
                 w: 400.0,
+                disabled: false,
             };
             let pick = Pick {
                 selection: &mut self.selection,
                 stroke: &mut self.stroke,
             };
-            if let Some((zone, _)) = preview.large(ui, true, Some(pick)) {
-                self.menu = Some(zone);
-            }
-            ui.text(&format!("{:?} {:?}", self.selection, self.menu), SM, theme::TEXT);
+            self.asked = preview.show(ui, Some(pick)).or(self.asked);
+        }
+    }
+
+    impl App {
+        fn chosen(&self) -> Vec<usize> {
+            self.selection.iter().copied().collect()
         }
     }
 
@@ -599,6 +565,14 @@ mod tests {
         shift: false,
         ctrl: true,
     };
+    /// From the top of a zone to its lamps.
+    const HEAD: f32 = theme::CONTROL_SM + 6.0;
+
+    /// The middle of the lamp in the line of its zone.
+    fn chip(s: &Stage<App>) -> (f32, f32) {
+        let r = s.place("Lamp").expect("the lamp");
+        (r.x + r.w - 36.0 - 10.0 - CHIP.0 / 2.0, r.y + r.h / 2.0)
+    }
 
     #[test]
     fn a_drag_takes_every_led_on_its_way_also_in_the_next_zone() {
@@ -606,39 +580,73 @@ mod tests {
         let row = s.place("Row").expect("the row");
         let grid = s.place("Grid").expect("the grid");
         // from the first dot to the last one in a single jump
-        let y = row.y + 28.0 + 8.0 + 14.0;
-        s.drag((146.0, y), (254.0, y), Mods::default());
-        assert!(s.has("{0, 1, 2, 3} None"), "{:?}", s.texts());
+        let y = row.y + HEAD + 12.0;
+        s.drag((156.0, y), (243.0, y), Mods::default());
+        assert_eq!(s.app.chosen(), [0, 1, 2, 3]);
         // from the last dot down into the grid
-        s.drag((254.0, y), (230.0, grid.y + 36.0 + 80.0), Mods::default());
-        assert!(s.has("{3, 6} None"), "{:?}", s.texts());
+        s.drag((243.0, y), (222.0, grid.y + HEAD + 60.0), Mods::default());
+        assert_eq!(s.app.chosen(), [3, 6]);
         // Ctrl on a selected one takes away
-        s.drag((254.0, y), (146.0, y), CTRL);
-        assert!(s.has("{6} None"), "{:?}", s.texts());
+        s.drag((243.0, y), (156.0, y), CTRL);
+        assert_eq!(s.app.chosen(), [6]);
     }
 
     #[test]
     fn a_zone_is_selected_by_its_name_or_its_lamp() {
         let mut s = stage(&[]);
         s.click("Select Lamp (Ctrl-click to add)");
-        assert!(s.has("{7, 8} None"), "{:?}", s.texts());
+        assert_eq!(s.app.chosen(), [7, 8]);
         s.send(cc_ui::ui::Event::Key(cc_ui::ui::Key::Enter, CTRL));
-        assert!(s.has("{} None"), "{:?}", s.texts());
-        let lamp = s.place("Lamp").expect("the lamp");
-        s.click_at(200.0, lamp.y + 60.0, Button::Left);
-        assert!(s.has("{7, 8} None"), "{:?}", s.texts());
-        s.click_at(20.0, lamp.y + 60.0, Button::Left);
-        assert!(s.has("{7, 8} None"), "beside it nothing happens: {:?}", s.texts());
+        assert!(s.app.chosen().is_empty());
+        let (x, y) = chip(&s);
+        s.click_at(x, y, Button::Left);
+        assert_eq!(s.app.chosen(), [7, 8]);
+        s.click_at(x - CHIP.0, y, Button::Left);
+        assert_eq!(s.app.chosen(), [7, 8], "beside it nothing happens");
     }
 
     #[test]
-    fn a_hidden_zone_only_has_its_menu() {
+    fn where_zones_have_one_colour_all_of_a_zone_is_selected() {
+        let mut s = stage(&[]);
+        s.app.by_zone = true;
+        let y = s.refresh().place("Row").expect("the row").y + HEAD + 12.0;
+        s.click_at(156.0, y, Button::Left);
+        assert_eq!(s.app.chosen(), [0, 1, 2, 3]);
+        let at = chip(&s);
+        s.drag(at, at, CTRL);
+        assert_eq!(s.app.chosen(), [0, 1, 2, 3, 7, 8]);
+    }
+
+    #[test]
+    fn a_dark_zone_only_has_its_switch() {
         let mut s = stage(&[2]);
         assert!(!s.has("Select Lamp (Ctrl-click to add)"));
-        let lamp = s.place("Lamp").expect("the zone");
-        s.click_at(200.0, lamp.y + 60.0, Button::Left);
-        assert!(s.has("{} None"), "{:?}", s.texts());
-        s.click_at(200.0, lamp.y + 60.0, Button::Right);
-        assert!(s.has("{} Some(2)"), "{:?}", s.texts());
+        let (x, y) = chip(&s);
+        s.click_at(x, y, Button::Left);
+        assert_eq!((s.app.chosen(), s.app.asked), (Vec::new(), None));
+        s.click("Lamp on");
+        assert_eq!(s.app.asked, Some(Asked::On(2, true)));
+        s.click("Row on");
+        assert_eq!(s.app.asked, Some(Asked::On(0, false)));
+    }
+
+    #[test]
+    fn a_connector_says_how_many_leds_hang_on_it() {
+        let mut s = stage(&[]);
+        assert!(!s.has("LED count of Row"));
+        s.app.desc.zones[0].resizable = Some(0..=10);
+        s.refresh().click("LED count of Row");
+        s.key_with(cc_ui::ui::Key::Letter('a'), false, true)
+            .type_text("6")
+            .key(cc_ui::ui::Key::Enter);
+        assert_eq!(s.app.asked, Some(Asked::Leds(0, 6)));
+    }
+
+    #[test]
+    fn one_grid_needs_no_line_about_it() {
+        let mut s = stage(&[]);
+        s.app.desc.zones.drain(..1);
+        s.app.desc.zones.truncate(1);
+        assert!(!s.refresh().has("Grid on"));
     }
 }

@@ -36,16 +36,6 @@ impl Rect {
         x >= self.x && x < self.right() && y >= self.y && y < self.bottom()
     }
 
-    /// Smaller by `by` on every side (larger when negative).
-    pub fn inset(self, by: f32) -> Self {
-        Self::new(
-            self.x + by,
-            self.y + by,
-            (self.w - 2.0 * by).max(0.0),
-            (self.h - 2.0 * by).max(0.0),
-        )
-    }
-
     /// The part both rectangles cover (empty when they do not touch).
     pub fn intersect(self, o: Self) -> Self {
         let (x, y) = (self.x.max(o.x), self.y.max(o.y));

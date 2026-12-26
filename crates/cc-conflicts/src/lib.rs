@@ -1,9 +1,9 @@
-//! Data layer of CaseControl's conflict view and start dialog.
+//! Data layer of CaseControl's view of other programs and of the check at the start.
 //!
 //! What this crate does:
 //! - Ships an embedded, validated [`Catalog`] of software that competes for RGB devices or low-level hardware
 //!   access (RGB suites, vendor RGB tools, hardware monitors, fan control, kernel drivers, Windows Dynamic Lighting).
-//!   Every entry is a [`Class::Suite`] (may appear in the start dialog) or a [`Class::VendorTool`].
+//!   Every entry is a [`Class::Suite`] (the panel opens by itself for it) or a [`Class::VendorTool`].
 //! - Detects that software without elevation through scan sources behind traits ([`ProcessSource`],
 //!   [`ServiceSource`], [`RegistrySource`], [`PathSource`], [`OpenRgbPortProbe`], [`AutostartSource`]); the Windows
 //!   implementations are `WindowsProcesses`, `WindowsServices`, `WindowsRegistry` and `WindowsAutostart`.

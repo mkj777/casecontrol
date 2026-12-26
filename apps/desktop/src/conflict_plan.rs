@@ -1,18 +1,17 @@
-//! The start dialog (ADR 0001 #31): which RGB suites to offer to close, and the actions a click turns into.
+//! The actions a click on "Close", "Close all" or "Start with Windows" turns into (ADR 0001 #12, #31, #50), and the
+//! start types of services that are remembered for the way back.
 //!
-//! Everything here is pure: it takes a scan report, the visible devices and the remembered settings and returns the
-//! dialog model or the planned actions. `conflict_actions` runs them.
+//! Everything here is pure: it takes a scan report and the remembered settings and returns the planned actions.
+//! `conflict_actions` runs them.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use cc_conflicts::{
-    Action, ActionOutcome, AutostartItem, Class, Finding, PlannedAction, ScanReport, StartType,
-    autostart_actions, close_actions,
+    Action, ActionOutcome, AutostartItem, Finding, PlannedAction, ScanReport, StartType, autostart_actions,
+    close_actions,
 };
 
-use crate::conflicts::{AffectedDevice, KnownDevice, affected_devices};
-
-/// Something "Close now" ends.
+/// Something "Close" ends.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CloseTarget {
     /// A running process.
@@ -29,35 +28,7 @@ pub enum CloseTarget {
     },
 }
 
-/// One program in the start dialog.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ConflictProgram {
-    /// Catalogue id (what `resolve_conflicts`, `set_autostart` and `set_dont_ask` take).
-    pub entry_id: String,
-    /// Product name.
-    pub name: String,
-    /// Vendor.
-    pub vendor: String,
-    /// Catalogue note.
-    pub note: String,
-    /// Our visible devices it affects (the "why").
-    pub affected_devices: Vec<AffectedDevice>,
-    /// Something of it is active now (process, running service or driver).
-    pub running: bool,
-    /// What "Close now" ends. Drivers are never closed.
-    pub close_targets: Vec<CloseTarget>,
-    /// The enabled autostart items "Turn off autostart" switches off.
-    pub autostart: Vec<AutostartItem>,
-    /// At least one autostart item is on (drives the persistent hint).
-    pub autostart_on: bool,
-    /// Proceeding with both options checked will show a Windows permission prompt.
-    pub needs_admin: bool,
-}
-
-/// The start dialog model: programs in scan order (running first, then by severity).
-pub type StartupConflicts = Vec<ConflictProgram>;
-
-/// What "Close now" ends for `finding`: its processes in `session` (when given) and its running Win32 services.
+/// What "Close" ends for `finding`: its processes in `session` (when given) and its running Win32 services.
 pub fn close_targets(finding: &Finding, session: Option<u32>) -> Vec<CloseTarget> {
     close_actions(finding, session)
         .into_iter()
@@ -69,85 +40,18 @@ pub fn close_targets(finding: &Finding, session: Option<u32>) -> Vec<CloseTarget
         .collect()
 }
 
-/// The dialog entry for `finding`, or `None` if it does not belong in the dialog: it must be a suite, affect at
-/// least one of `visible` (the detected, non-hidden devices), not be in `dont_ask`, and have something to do
-/// (a process or running service to close, or an autostart item that is on). A suite that is only "running"
-/// through a loaded kernel driver has nothing to close and is left out, so the dialog does not come back on every
-/// start for something it cannot change.
-pub fn program(
-    finding: &Finding,
-    visible: &[KnownDevice],
-    dont_ask: &BTreeSet<String>,
-    session: Option<u32>,
-) -> Option<ConflictProgram> {
-    if finding.class != Class::Suite || dont_ask.contains(&finding.entry_id) {
-        return None;
-    }
-    let affected = affected_devices(finding, visible);
-    if affected.is_empty() {
-        return None;
-    }
-    let close_targets = close_targets(finding, session);
-    let autostart: Vec<AutostartItem> = finding
-        .autostart
-        .iter()
-        .filter(|i| i.can_turn_off())
-        .cloned()
-        .collect();
-    if close_targets.is_empty() && autostart.is_empty() {
-        return None;
-    }
-    let needs_admin = close_targets
-        .iter()
-        .any(|t| matches!(t, CloseTarget::Service { .. }))
-        || autostart.iter().any(|i| i.needs_admin);
-    Some(ConflictProgram {
-        entry_id: finding.entry_id.clone(),
-        name: finding.name.clone(),
-        vendor: finding.vendor.clone(),
-        note: finding.note.clone(),
-        affected_devices: affected,
-        running: finding.running,
-        autostart_on: !autostart.is_empty(),
-        close_targets,
-        autostart,
-        needs_admin,
-    })
-}
-
-/// The start dialog model for `report`.
-pub fn startup_model(
-    report: &ScanReport,
-    visible: &[KnownDevice],
-    dont_ask: &BTreeSet<String>,
-    session: Option<u32>,
-) -> StartupConflicts {
-    report
-        .findings
-        .iter()
-        .filter_map(|f| program(f, visible, dont_ask, session))
-        .collect()
-}
-
-/// What the user chose for one program of the dialog.
+/// What is to be done about one program.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolveItem {
     /// Catalogue id.
     pub entry_id: String,
-    /// "Close now" checked.
+    /// End what runs of it.
     pub close: bool,
-    /// "Turn off autostart" checked.
+    /// Keep it from starting with Windows.
     pub disable_autostart: bool,
 }
 
-/// The dialog's Proceed.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ResolveRequest {
-    /// One entry per program the user left in the dialog.
-    pub items: Vec<ResolveItem>,
-}
-
-/// Outcome of one action, as the pages show it.
+/// Outcome of one action, as the panel shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActionResult {
     /// Catalogue id.
@@ -183,34 +87,26 @@ pub struct Plan {
     pub refused: Vec<(String, String)>,
 }
 
-/// Turns the dialog's Proceed into actions, checked against `report` (a fresh scan): each item must still be a
-/// dialog program for `visible` (the "don't ask again" set is ignored here, so ticking it together with Proceed
-/// works). Close: processes and running services. Turn off autostart: every enabled toggleable item.
-pub fn plan_resolve(
-    request: &ResolveRequest,
-    report: &ScanReport,
-    visible: &[KnownDevice],
-    session: Option<u32>,
-) -> Plan {
+/// Turns `items` into actions, checked against `report` (a fresh scan): each program must still run or start with
+/// Windows. Closing ends processes and running services, turning autostart off every item that is on and can be.
+pub fn plan_resolve(items: &[ResolveItem], report: &ScanReport, session: Option<u32>) -> Plan {
     let mut plan = Plan::default();
-    let none = BTreeSet::new();
     let mut seen = BTreeSet::new();
-    for item in &request.items {
+    for item in items {
         if !seen.insert(item.entry_id.clone()) {
             continue;
         }
         let finding = report.findings.iter().find(|f| f.entry_id == item.entry_id);
-        if finding
-            .and_then(|f| program(f, visible, &none, session))
-            .is_none()
-        {
+        let there = |f: &&Finding| {
+            !close_targets(f, session).is_empty() || f.autostart.iter().any(AutostartItem::can_turn_off)
+        };
+        let Some(finding) = finding.filter(there) else {
             plan.refused.push((
                 item.entry_id.clone(),
-                "this program is no longer running or starting with Windows".to_owned(),
+                "This program is no longer running or starting with Windows.".to_owned(),
             ));
             continue;
-        }
-        let Some(finding) = finding else { continue };
+        };
         let mut actions = Vec::new();
         if item.disable_autostart {
             actions.extend(autostart_actions(finding, false, |_| None));
@@ -227,58 +123,7 @@ pub fn plan_resolve(
     plan
 }
 
-/// The actions of the Conflicts page's End process / Stop service for `targets` of `entry_id` (any class). Every
-/// target must still be a close target of the finding in `report` (a fresh scan); anything else is an error and
-/// nothing runs.
-pub fn plan_close(
-    entry_id: &str,
-    targets: &[CloseTarget],
-    report: &ScanReport,
-    session: Option<u32>,
-) -> Result<Vec<PlannedAction>, String> {
-    let finding = report
-        .findings
-        .iter()
-        .find(|f| f.entry_id == entry_id)
-        .ok_or_else(|| format!("{entry_id:?} was not found by a fresh scan; scan again"))?;
-    let current = close_targets(finding, session);
-    targets
-        .iter()
-        .map(|t| {
-            let found = current.iter().any(|c| match (c, t) {
-                (CloseTarget::Process { pid: a, name: n }, CloseTarget::Process { pid: b, name: m }) => {
-                    a == b && n.eq_ignore_ascii_case(m)
-                }
-                (CloseTarget::Service { name: n }, CloseTarget::Service { name: m }) => {
-                    n.eq_ignore_ascii_case(m)
-                }
-                _ => false,
-            });
-            if !found {
-                return Err(match t {
-                    CloseTarget::Process { pid, name } => {
-                        format!("{name} (process {pid}) is no longer running; scan again")
-                    }
-                    CloseTarget::Service { name } => {
-                        format!("service {name} is no longer running; scan again")
-                    }
-                });
-            }
-            Ok(PlannedAction {
-                entry_id: entry_id.to_owned(),
-                action: match t {
-                    CloseTarget::Process { pid, name } => Action::TerminateProcess {
-                        pid: *pid,
-                        name: name.clone(),
-                    },
-                    CloseTarget::Service { name } => Action::StopService { name: name.clone() },
-                },
-            })
-        })
-        .collect()
-}
-
-/// The actions of the Conflicts page's Turn off (`enabled = false`) / Re-enable (`true`) for `entry_id`, any class.
+/// The actions that keep `entry_id` from starting with Windows, or let it start again.
 pub fn plan_autostart(
     entry_id: &str,
     enabled: bool,
@@ -404,18 +249,12 @@ pub fn forget_restored(remembered: &mut BTreeMap<String, String>, outcomes: &[Ac
 
 #[cfg(test)]
 mod tests {
-    use cc_conflicts::{Access, AutostartLocation, Category, Evidence, ServiceKind, ServiceState, Severity};
-    use cc_core::{DeviceId, family};
+    use cc_conflicts::{
+        Access, AutostartLocation, Category, Class, Evidence, ServiceKind, ServiceState, Severity,
+    };
+    use cc_core::family;
 
     use super::*;
-
-    fn device(family: &str) -> KnownDevice {
-        KnownDevice {
-            id: DeviceId::hid(0x31E3, 0x1310, Some("X")),
-            name: "Wooting 60HE".into(),
-            family: family.into(),
-        }
-    }
 
     fn app_item(location: AutostartLocation, name: &str, enabled: bool) -> AutostartItem {
         AutostartItem {
@@ -518,117 +357,24 @@ mod tests {
         }
     }
 
-    fn ids(model: &StartupConflicts) -> Vec<&str> {
-        model.iter().map(|p| p.entry_id.as_str()).collect()
+    fn item(entry: &str, close: bool, disable_autostart: bool) -> ResolveItem {
+        ResolveItem {
+            entry_id: entry.into(),
+            close,
+            disable_autostart,
+        }
     }
 
     #[test]
-    fn dialog_lists_suites_that_affect_visible_devices() {
+    fn choices_turn_into_actions() {
         let r = report(vec![signalrgb(), openrgb(), ghub()]);
-        let wooting = [device(family::WOOTING)];
-        let model = startup_model(&r, &wooting, &BTreeSet::new(), Some(1));
-        assert_eq!(ids(&model), ["signalrgb", "openrgb"], "vendor tools never appear");
-
-        let signal = &model[0];
-        assert_eq!(signal.affected_devices.len(), 1);
-        assert_eq!(
-            signal.close_targets,
-            [CloseTarget::Process {
-                pid: 42,
-                name: "SignalRgb.exe".into()
-            }],
-            "stopped services and drivers are not close targets"
-        );
-        assert_eq!(signal.autostart.len(), 2);
-        assert!(signal.autostart_on && signal.needs_admin && signal.running);
-
-        let open = &model[1];
-        assert_eq!(
-            open.close_targets,
-            [CloseTarget::Service {
-                name: "OpenRGB".into()
-            }]
-        );
-        assert!(open.needs_admin);
-    }
-
-    #[test]
-    fn no_visible_device_means_no_dialog() {
-        let r = report(vec![signalrgb(), openrgb()]);
-        assert!(startup_model(&r, &[], &BTreeSet::new(), Some(1)).is_empty());
-        // A device of a family only OpenRGB ("all") affects in this fixture.
-        let msi = [device(family::MSI_MYSTIC_LIGHT)];
-        assert_eq!(
-            ids(&startup_model(&r, &msi, &BTreeSet::new(), Some(1))),
-            ["openrgb"]
-        );
-    }
-
-    #[test]
-    fn dont_ask_hides_a_program() {
-        let r = report(vec![signalrgb(), openrgb()]);
-        let dont = BTreeSet::from(["openrgb".to_owned()]);
-        assert_eq!(
-            ids(&startup_model(&r, &[device(family::WOOTING)], &dont, Some(1))),
-            ["signalrgb"]
-        );
-    }
-
-    #[test]
-    fn nothing_to_do_means_not_in_the_dialog() {
-        // Only the driver is loaded and autostart is already off.
-        let mut f = signalrgb();
-        f.evidence.retain(|e| matches!(e, Evidence::Driver { .. }));
-        f.autostart = vec![
-            app_item(AutostartLocation::HkcuRun, "SignalRgb", false),
-            AutostartItem::service("SignalRgb.Service", Some(StartType::Manual)),
+        let items = [
+            item("signalrgb", true, true),
+            item("openrgb", true, false),
+            item("logitech_g_hub", true, false),
+            item("nonexistent", true, true),
         ];
-        let r = report(vec![f.clone()]);
-        assert!(startup_model(&r, &[device(family::WOOTING)], &BTreeSet::new(), Some(1)).is_empty());
-
-        // Not running, but autostart on: shown, without close targets, with the hint flag.
-        f.autostart[0].enabled = true;
-        let model = startup_model(
-            &report(vec![f]),
-            &[device(family::WOOTING)],
-            &BTreeSet::new(),
-            Some(1),
-        );
-        assert_eq!(model.len(), 1);
-        assert!(model[0].close_targets.is_empty());
-        assert!(model[0].autostart_on && !model[0].needs_admin);
-    }
-
-    #[test]
-    fn proceed_turns_into_actions() {
-        let r = report(vec![signalrgb(), openrgb(), ghub()]);
-        let visible = [device(family::WOOTING)];
-        let request = ResolveRequest {
-            items: vec![
-                ResolveItem {
-                    entry_id: "signalrgb".into(),
-                    close: true,
-                    disable_autostart: true,
-                },
-                ResolveItem {
-                    entry_id: "openrgb".into(),
-                    close: true,
-                    disable_autostart: false,
-                },
-                // Vendor tool: refused even if the dialog asks.
-                ResolveItem {
-                    entry_id: "logitech_g_hub".into(),
-                    close: true,
-                    disable_autostart: true,
-                },
-                ResolveItem {
-                    entry_id: "nonexistent".into(),
-                    close: true,
-                    disable_autostart: true,
-                },
-            ],
-        };
-        let plan = plan_resolve(&request, &r, &visible, Some(1));
+        let plan = plan_resolve(&items, &r, Some(1));
         let actions: Vec<(&str, &Action)> = plan
             .actions
             .iter()
@@ -665,50 +411,38 @@ mod tests {
                         name: "OpenRGB".into()
                     }
                 ),
+                (
+                    "logitech_g_hub",
+                    &Action::TerminateProcess {
+                        pid: 7,
+                        name: "lghub.exe".into()
+                    }
+                ),
             ]
         );
         let refused: Vec<&str> = plan.refused.iter().map(|(id, _)| id.as_str()).collect();
-        assert_eq!(refused, ["logitech_g_hub", "nonexistent"]);
+        assert_eq!(refused, ["nonexistent"]);
 
-        // Both boxes unchecked: nothing to do, nothing refused.
-        let plan = plan_resolve(
-            &ResolveRequest {
-                items: vec![ResolveItem {
-                    entry_id: "signalrgb".into(),
-                    close: false,
-                    disable_autostart: false,
-                }],
-            },
-            &r,
-            &visible,
-            Some(1),
-        );
+        // nothing to do, nothing refused
+        let plan = plan_resolve(&[item("signalrgb", false, false)], &r, Some(1));
         assert_eq!(plan, Plan::default());
     }
 
     #[test]
-    fn proceed_ignores_dont_ask_but_not_visibility() {
-        let r = report(vec![openrgb()]);
-        let item = ResolveRequest {
-            items: vec![ResolveItem {
-                entry_id: "openrgb".into(),
-                close: true,
-                disable_autostart: false,
-            }],
-        };
-        assert_eq!(
-            plan_resolve(&item, &r, &[device(family::WOOTING)], Some(1))
-                .actions
-                .len(),
-            1
-        );
-        let plan = plan_resolve(&item, &r, &[], Some(1));
-        assert!(plan.actions.is_empty());
-        assert_eq!(plan.refused.len(), 1);
+    fn a_program_that_is_gone_is_refused() {
+        let mut gone = openrgb();
+        gone.running = false;
+        gone.evidence.clear();
+        gone.autostart.clear();
+        let items = [item("openrgb", true, false)];
+        let plan = plan_resolve(&items, &report(vec![openrgb()]), Some(1));
+        assert_eq!((plan.actions.len(), plan.refused.len()), (1, 0));
+        let plan = plan_resolve(&items, &report(vec![gone]), Some(1));
+        assert_eq!((plan.actions.len(), plan.refused.len()), (0, 1));
     }
 
     #[test]
-    fn autostart_page_actions_use_remembered_start_types() {
+    fn autostart_comes_back_with_the_remembered_start_type() {
         let mut f = signalrgb();
         f.autostart = vec![
             app_item(AutostartLocation::HkcuRun, "SignalRgb", false),
@@ -729,83 +463,9 @@ mod tests {
                 name: "SignalRgb.Service".into(),
                 start_type: StartType::Auto
             }));
-        // Vendor tools work on the Conflicts page.
         let off = plan_autostart("logitech_g_hub", false, &r, &none).expect("found");
         assert_eq!(off.len(), 1);
         assert!(plan_autostart("nonexistent", false, &r, &none).is_err());
-    }
-
-    #[test]
-    fn page_close_targets_must_be_current() {
-        let r = report(vec![signalrgb(), openrgb(), ghub()]);
-        let ok = plan_close(
-            "logitech_g_hub",
-            &[CloseTarget::Process {
-                pid: 7,
-                name: "LGHUB.exe".into(),
-            }],
-            &r,
-            Some(1),
-        )
-        .expect("current target");
-        assert_eq!(
-            ok[0].action,
-            Action::TerminateProcess {
-                pid: 7,
-                name: "LGHUB.exe".into()
-            }
-        );
-        let svc = plan_close(
-            "openrgb",
-            &[CloseTarget::Service {
-                name: "OpenRGB".into(),
-            }],
-            &r,
-            Some(1),
-        )
-        .expect("service");
-        assert_eq!(
-            svc[0].action,
-            Action::StopService {
-                name: "OpenRGB".into()
-            }
-        );
-        // Stale pid, a stopped service, a target of another program, an unknown program.
-        assert!(
-            plan_close(
-                "logitech_g_hub",
-                &[CloseTarget::Process {
-                    pid: 8,
-                    name: "lghub.exe".into()
-                }],
-                &r,
-                Some(1)
-            )
-            .is_err()
-        );
-        assert!(
-            plan_close(
-                "signalrgb",
-                &[CloseTarget::Service {
-                    name: "SignalRgb.Service".into()
-                }],
-                &r,
-                Some(1)
-            )
-            .is_err()
-        );
-        assert!(
-            plan_close(
-                "signalrgb",
-                &[CloseTarget::Service {
-                    name: "OpenRGB".into()
-                }],
-                &r,
-                Some(1)
-            )
-            .is_err()
-        );
-        assert!(plan_close("nope", &[], &r, Some(1)).is_err());
     }
 
     #[test]
@@ -871,26 +531,20 @@ mod tests {
     }
 
     #[test]
-    fn other_sessions_are_never_close_targets() {
-        let r = report(vec![signalrgb()]);
-        let model = startup_model(&r, &[device(family::WOOTING)], &BTreeSet::new(), Some(1));
-        assert!(
-            model[0]
-                .close_targets
-                .iter()
-                .all(|t| !matches!(t, CloseTarget::Process { pid: 43, .. }))
+    fn only_what_runs_in_this_session_is_closed() {
+        assert_eq!(
+            close_targets(&signalrgb(), Some(1)),
+            [CloseTarget::Process {
+                pid: 42,
+                name: "SignalRgb.exe".into()
+            }],
+            "not the one of another user, not the stopped service, not the driver"
         );
-        assert!(
-            plan_close(
-                "signalrgb",
-                &[CloseTarget::Process {
-                    pid: 43,
-                    name: "SignalRgb.exe".into()
-                }],
-                &r,
-                Some(1)
-            )
-            .is_err()
+        assert_eq!(
+            close_targets(&openrgb(), Some(1)),
+            [CloseTarget::Service {
+                name: "OpenRGB".into()
+            }]
         );
     }
 

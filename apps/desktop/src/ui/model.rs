@@ -1,18 +1,17 @@
-//! What the pages say about a device: labels, what it shows, and the state a hardware mode starts with.
+//! What the views say about a device: labels, what it shows, and the state a hardware mode starts with.
 
 use std::collections::BTreeSet;
-use std::ops::Range;
+use std::ops::{Range, RangeInclusive};
 
 use cc_config::DeviceSetting;
 use cc_core::{
     ColorMode, DeviceDescription, DeviceError, DeviceKind, Direction, Mode, ModeCaps, ModeState, Rgb, family,
 };
 use cc_engine::{DeviceStatus, DeviceView};
-use cc_ui::geom::Color;
 use cc_ui::icon::Icon;
-use cc_ui::{icons, theme};
+use cc_ui::icons;
 
-/// The state of a device or zone, as an icon and a word.
+/// The state of a device, as a word.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {
     Active,
@@ -40,20 +39,13 @@ impl Status {
             Self::Hidden => "Hidden",
         }
     }
-
-    pub fn icon(self) -> (&'static Icon, Color) {
-        match self {
-            Self::Active => (&icons::CIRCLE_CHECK, theme::TEXT),
-            Self::Released => (&icons::CIRCLE_DASHED, theme::TEXT_MUTED),
-            Self::Faulted => (&icons::TRIANGLE_ALERT, theme::DANGER),
-            Self::Hidden => (&icons::EYE_OFF, theme::TEXT_FAINT),
-        }
-    }
 }
 
 /// What kind of device it is, in words.
 pub fn kind_label(kind: DeviceKind) -> String {
     match kind {
+        DeviceKind::Motherboard => "Mainboard".into(),
+        DeviceKind::Speaker => "Speakers".into(),
         DeviceKind::Dram => "Memory".into(),
         DeviceKind::Gpu => "Graphics card".into(),
         DeviceKind::LedStrip => "LED strip".into(),
@@ -139,9 +131,60 @@ pub fn directions(mode: &Mode) -> Vec<Direction> {
         .collect()
 }
 
-/// The modes offered next to "Static (per LED)".
+/// The speeds of a mode, if there is something to choose.
+pub fn speed_range(mode: &Mode) -> Option<RangeInclusive<u32>> {
+    let range = mode.speed.clone()?;
+    (mode.caps.contains(ModeCaps::SPEED) && range.start() < range.end()).then_some(range)
+}
+
+/// The device's own modes, without the one that takes direct colours.
 pub fn hardware_modes(desc: &DeviceDescription) -> impl Iterator<Item = &Mode> {
     desc.modes.iter().filter(|m| Some(m.id) != desc.direct_mode)
+}
+
+/// Whether a mode only turns the light off. The switch of a device does that, so such a mode is not offered.
+pub fn is_off(mode: &Mode) -> bool {
+    mode.name.eq_ignore_ascii_case("off")
+}
+
+/// Whether a mode takes a colour for every LED. The devices show one per zone then, see [`by_zone`].
+pub fn per_led(mode: &Mode) -> bool {
+    mode.color_mode == ColorMode::PerLed
+}
+
+/// Whether a mode takes colours: one for every LED, or a few of its own.
+pub fn takes_colors(mode: &Mode) -> bool {
+    let some = mode.colors.as_ref().is_some_and(|r| *r.end() > 0);
+    per_led(mode) || (mode.color_mode == ColorMode::ModeSpecific && some)
+}
+
+/// Whether a mode shows still colours, as the direct mode does.
+pub fn is_still(mode: &Mode) -> bool {
+    let name = mode.name.to_ascii_lowercase();
+    ["static", "fixed", "solid"].contains(&name.as_str()) && takes_colors(mode)
+}
+
+/// The modes that do something with the light.
+pub fn effects(desc: &DeviceDescription) -> impl Iterator<Item = &Mode> {
+    hardware_modes(desc).filter(|m| !is_off(m) && !is_still(m))
+}
+
+/// The mode that shows one colour on a device that takes no direct colours: one that says so, else any with a colour.
+pub fn solid_mode(desc: &DeviceDescription) -> Option<&Mode> {
+    let all = || hardware_modes(desc).filter(|m| takes_colors(m));
+    all().find(|m| is_still(m)).or_else(|| all().next())
+}
+
+/// What a hardware mode shows of `colors`: every zone in the colour of its first LED.
+pub fn by_zone(desc: &DeviceDescription, colors: &[Rgb]) -> Vec<Rgb> {
+    let mut out = colors.to_vec();
+    for zone in &desc.zones {
+        let leds = leds(desc, zone);
+        if let (Some(first), Some(all)) = (colors.get(leds.start), out.get_mut(leds)) {
+            all.fill(*first);
+        }
+    }
+    out
 }
 
 /// Whether a mode can be written to the device's memory on request.
@@ -161,11 +204,6 @@ pub fn set_mode(view: &DeviceView) -> Option<&ModeState> {
     }
 }
 
-/// Whether CaseControl ever set the device, or is about to.
-pub fn is_set(view: &DeviceView) -> bool {
-    view.shows_colors || view.setting.is_some()
-}
-
 /// The mode a device runs on its own. Not its direct mode, whose colours say it all.
 pub fn own_mode(view: &DeviceView) -> Option<&Mode> {
     let id = view.hardware.as_ref()?.mode;
@@ -183,26 +221,6 @@ pub fn shown_colors(view: &DeviceView) -> Option<&[Rgb]> {
     let own = view.hardware.as_ref()?;
     let per_led = view.description.mode(own.mode)?.color_mode == ColorMode::PerLed;
     (per_led && own.colors.len() == view.description.led_count()).then_some(own.colors.as_slice())
-}
-
-/// One line about what a device shows, where the preview does not say it: the name of its mode.
-pub fn lighting_label(view: &DeviceView) -> Option<&str> {
-    match Status::of(view) {
-        Status::Active => view
-            .description
-            .mode(set_mode(view)?.mode)
-            .map(|m| m.name.as_str()),
-        Status::Released => own_mode(view).map(|m| m.name.as_str()),
-        _ => None,
-    }
-}
-
-/// The hardware mode a brightness change acts on; `None` for direct colours, which can always be dimmed.
-pub fn dimmed_mode(view: &DeviceView) -> Option<&Mode> {
-    let id = view.takeover?.mode_id?;
-    view.description
-        .mode(id)
-        .filter(|m| Some(m.id) != view.description.direct_mode)
 }
 
 /// A valid start for `mode`: speed in the middle, full brightness, the first direction, and as few colours as it
@@ -253,6 +271,12 @@ pub fn state_for(view: &DeviceView, mode: &Mode) -> ModeState {
 
 // ---- zones ------------------------------------------------------------------------------------------------------------
 
+/// What a zone is called on screen. Some drivers only number their zones, as in "0 - SINGLE COLOR".
+pub fn zone_label(name: &str) -> String {
+    let numbered = name.split_once(" - ").and_then(|(n, _)| n.parse::<u16>().ok());
+    numbered.map_or_else(|| name.to_owned(), |n| format!("Light {}", n + 1))
+}
+
 /// The numbers of the zones whose names are in `names`.
 pub fn zones_named(desc: &DeviceDescription, names: &[String]) -> BTreeSet<usize> {
     let named = |(i, z): (usize, &cc_core::Zone)| names.contains(&z.name).then_some(i);
@@ -276,13 +300,10 @@ pub fn leds(desc: &DeviceDescription, zone: &cc_core::Zone) -> Range<usize> {
 
 #[cfg(test)]
 mod tests {
-    use std::ops::RangeInclusive;
     use std::sync::Arc;
 
-    use cc_core::{Bus, DeviceId, DeviceInfo, Led, Zone, ZoneKind};
-    use cc_engine::Takeover;
-
     use super::*;
+    use cc_core::{Bus, DeviceId, DeviceInfo, Led, Zone, ZoneKind};
 
     const RED: Rgb = Rgb::new(0xFF, 0, 0);
 
@@ -353,18 +374,14 @@ mod tests {
     #[test]
     fn a_released_device_shows_its_own_light_or_nothing_known() {
         let mut v = view();
-        assert_eq!(
-            (Status::of(&v), shown_colors(&v), lighting_label(&v)),
-            (Status::Released, None, None)
-        );
+        assert_eq!((Status::of(&v), shown_colors(&v)), (Status::Released, None));
         v.hardware = Some(state(1, vec![RED]));
-        assert_eq!((shown_colors(&v), lighting_label(&v)), (None, Some("Mode 1")));
+        assert_eq!(shown_colors(&v), None);
+        assert_eq!(own_mode(&v).map(|m| m.id), Some(1));
         // its direct mode says it with colours, if there is one for every LED
         v.hardware = Some(state(0, vec![RED, RED]));
-        assert_eq!(
-            (shown_colors(&v), lighting_label(&v)),
-            (Some(&[RED, RED][..]), None)
-        );
+        assert_eq!(shown_colors(&v), Some(&[RED, RED][..]));
+        assert!(own_mode(&v).is_none());
         v.hardware = Some(state(0, vec![RED]));
         assert_eq!(shown_colors(&v), None);
     }
@@ -372,39 +389,29 @@ mod tests {
     #[test]
     fn colours_count_before_the_device_has_them() {
         let mut v = view();
-        assert!(!is_set(&v));
         v.shows_colors = true;
         v.setting = Some(DeviceSetting::Mode {
             state: state(1, vec![RED]),
         });
         assert_eq!(Status::of(&v), Status::Active);
         assert_eq!(shown_colors(&v), Some(&v.colors[..]));
-        assert_eq!(
-            (set_mode(&v), lighting_label(&v)),
-            (None, None),
-            "the mode before is over"
-        );
+        assert_eq!(set_mode(&v), None, "the mode before is over");
         v.status = DeviceStatus::Faulted { error: "gone".into() };
         assert_eq!(Status::of(&v), Status::Faulted);
     }
 
     #[test]
-    fn a_driven_mode_is_named() {
+    fn the_direct_mode_is_no_hardware_mode() {
         let mut v = view();
         v.status = DeviceStatus::Active;
         v.setting = Some(DeviceSetting::Mode {
             state: state(1, vec![RED]),
         });
         assert_eq!(set_mode(&v).map(|s| s.mode), Some(1));
-        assert_eq!(lighting_label(&v), Some("Mode 1"));
         v.setting = Some(DeviceSetting::Mode {
             state: state(0, vec![RED, RED]),
         });
         assert_eq!(set_mode(&v), None, "the direct mode is colours");
-        v.takeover = Some(Takeover { mode_id: Some(0) });
-        assert_eq!(dimmed_mode(&v), None);
-        v.takeover = Some(Takeover { mode_id: Some(1) });
-        assert_eq!(dimmed_mode(&v).map(|m| m.id), Some(1));
     }
 
     #[test]
@@ -446,9 +453,32 @@ mod tests {
     }
 
     #[test]
+    fn effects_are_what_moves() {
+        let mut desc = (*view().description).clone();
+        let named = |name: &str, m: Mode| Mode {
+            name: name.into(),
+            ..m
+        };
+        let still = named("Static", mode(2, ModeCaps::empty(), ColorMode::PerLed, None));
+        desc.modes.push(still);
+        desc.modes
+            .push(named("Off", mode(3, ModeCaps::empty(), ColorMode::None, None)));
+        assert_eq!(effects(&desc).map(|m| m.id).collect::<Vec<_>>(), [1]);
+        assert_eq!(solid_mode(&desc).map(|m| m.id), Some(2));
+        desc.modes.remove(2);
+        assert_eq!(solid_mode(&desc).map(|m| m.id), Some(1), "better than nothing");
+        assert_eq!(by_zone(&desc, &[RED, Rgb::WHITE]), [RED, RED]);
+        assert_eq!(by_zone(&desc, &[RED]), [RED], "never past the colours");
+    }
+
+    #[test]
     fn labels_are_words() {
         assert_eq!(kind_label(DeviceKind::Gpu), "Graphics card");
+        assert_eq!(kind_label(DeviceKind::Motherboard), "Mainboard");
         assert_eq!(kind_label(DeviceKind::Keyboard), "Keyboard");
+        assert_eq!(zone_label("0 - SINGLE COLOR"), "Light 1");
+        assert_eq!(zone_label("JRGB1"), "JRGB1");
+        assert_eq!(zone_label("Logo - left"), "Logo - left");
         assert_eq!(family_label("wooting"), "Wooting");
         assert_eq!(family_label("new_family"), "new_family");
         assert_eq!(error_label(&DeviceError::Timeout), "Device did not answer");

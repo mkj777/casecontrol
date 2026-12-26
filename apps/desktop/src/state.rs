@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use cc_config::{HardwareState, Paths, Profile, ProfileStore, Settings};
 use cc_conflicts::ScanReport;
-use cc_core::EngineEvent;
+use cc_core::{DeviceId, EngineEvent};
 use cc_engine::{ApplyReport, EngineHandle, PersistReport};
 use parking_lot::{Mutex, MutexGuard};
 
@@ -133,7 +133,7 @@ impl AppState {
 
     /// Opens the engine with every compiled-in driver and the active profile seeded; no device is looked for yet.
     /// `heard` is told about every engine event on the thread it happens on. A failure is kept as a message for the
-    /// Lighting page.
+    /// panel.
     pub fn open_engine(&self, heard: impl Fn(&EngineEvent) + Send + 'static) {
         // A start-up instance (`--apply-at-boot`) may still be driving the devices and writing the machine state; ask
         // it to finish and wait for it before the machine state is read.
@@ -269,7 +269,7 @@ impl AppState {
                     );
                 }
                 if legacy {
-                    match self.write_profile_snapshot(&profile.name) {
+                    match self.write_profile_snapshot(&profile.name, &[]) {
                         Ok(()) => self.clear_legacy_brightness(),
                         Err(err) => {
                             tracing::warn!(%err, "cannot save the kept device brightness into the profile")
@@ -319,11 +319,17 @@ impl AppState {
     }
 
     /// Writes a pending change of the active profile now. The caller holds the profile lock.
-    pub fn flush_profile_locked(&self, _lock: &MutexGuard<'_, ()>) {
+    pub fn flush_profile_locked(&self, lock: &MutexGuard<'_, ()>) {
+        self.forget_in_profile_locked(lock, &[]);
+    }
+
+    /// Like [`flush_profile_locked`](Self::flush_profile_locked), and takes the devices `unset` out of the profile:
+    /// otherwise those without a setting keep the one the profile has.
+    pub fn forget_in_profile_locked(&self, _lock: &MutexGuard<'_, ()>, unset: &[&DeviceId]) {
         self.autosave.flush(|| {
             let active = self.settings().last_profile.clone();
             if let Some(name) = active
-                && let Err(err) = self.write_profile_snapshot(&name)
+                && let Err(err) = self.write_profile_snapshot(&name, unset)
             {
                 tracing::error!(profile = %name, %err, "cannot save the active profile");
             }
@@ -349,9 +355,9 @@ impl AppState {
         self.autosave.stop();
     }
 
-    /// Saves what the devices show and their brightness into profile `name` (merged, see [`merge_snapshot`]);
-    /// recreates the profile if its file is gone. Writes nothing when nothing changed.
-    fn write_profile_snapshot(&self, name: &str) -> Result<(), String> {
+    /// Saves what the devices show and their brightness into profile `name` (merged, see [`merge_snapshot`]), without
+    /// the devices `unset`; recreates the profile if its file is gone. Writes nothing when nothing changed.
+    fn write_profile_snapshot(&self, name: &str, unset: &[&DeviceId]) -> Result<(), String> {
         let storage = self.storage()?;
         let engine = self.engine()?;
         let mut profile = match storage.profiles.load(name) {
@@ -366,6 +372,7 @@ impl AppState {
             }
         };
         let before = profile.clone();
+        profile.devices.retain(|id, _| !unset.contains(&id));
         merge_snapshot(&mut profile, engine.current_settings(), engine.brightness());
         if profile == before {
             return Ok(());

@@ -250,12 +250,12 @@ pub enum InstallOutcome {
     Busy,
 }
 
-/// What the updater is doing or did last, for the Settings page (ADR 0001 #41).
+/// What the updater is doing or did last, for the settings (ADR 0001 #41).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UpdateStatus {
     /// Updates are off in this build (debug builds).
     Disabled {
-        /// Why, for the page to show ([`DISABLED_REASON`]).
+        /// Why, for the settings to show ([`DISABLED_REASON`]).
         reason: String,
     },
     /// Nothing checked yet in this session.
@@ -287,7 +287,7 @@ pub enum UpdateStatus {
     },
 }
 
-/// The update state the Settings page shows.
+/// The update state the settings show.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UpdateView {
     /// What the updater is doing or did last.

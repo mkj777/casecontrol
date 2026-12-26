@@ -214,6 +214,8 @@ pub struct FieldLook<'a> {
     pub w: f32,
     /// Font.
     pub font: Font,
+    /// As high as a small button, and without a line around it.
+    pub small: bool,
     /// Longest text in characters.
     pub max: usize,
     /// The value is not acceptable.
@@ -227,12 +229,17 @@ impl Ui {
     pub fn text_field(&mut self, id: Id, text: &mut String, look: FieldLook<'_>) -> bool {
         let before = text.clone();
         let focused = self.focused(id) && !look.disabled;
-        let inner_w = look.w - 24.0;
+        let (h, pad, radius) = if look.small {
+            (theme::CONTROL_SM, 8.0, theme::RADIUS[0])
+        } else {
+            (theme::CONTROL, 10.0, theme::RADIUS[0])
+        };
+        let inner_w = look.w - 2.0 * pad;
         if focused && self.edit.as_ref().is_none_or(|e| e.id != id) {
             self.edit = Some(Edit::new(id, text, self.now()));
         }
         if focused {
-            self.edit_input(id, look, inner_w);
+            self.edit_input(id, look, pad, inner_w);
         }
         let mut shown = Vec::new();
         let mut shift = 0.0;
@@ -266,7 +273,7 @@ impl Ui {
             if let Some(e) = &mut self.edit {
                 e.shift = shift;
                 e.caret = Rect::new(
-                    at.x + 12.0 + caret - shift,
+                    at.x + pad + caret - shift,
                     at.y + (at.h - line_h) / 2.0,
                     1.0,
                     line_h,
@@ -279,21 +286,22 @@ impl Ui {
             theme::BORDER
         } else if self.hovered(id) && !focused {
             theme::TEXT_DISABLED
+        } else if look.small {
+            theme::RAISED
         } else {
             theme::BORDER_STRONG
         };
         let mut style = Style::row()
-            .size(look.w, theme::CONTROL)
-            .pad2(12.0, 0.0)
+            .size(look.w, h)
+            .pad2(pad, 0.0)
             .rigid()
-            .radius(theme::RADIUS[1])
-            .bg(if look.disabled {
-                theme::SURFACE
-            } else {
-                theme::RAISED
-            })
+            .radius(radius)
+            .bg(theme::RAISED)
             .border(line)
             .hit();
+        if look.small {
+            style = style.ring_inside();
+        }
         if !look.disabled {
             style = style.edit();
         }
@@ -304,6 +312,8 @@ impl Ui {
             (look.placeholder, theme::TEXT_FAINT)
         } else if look.disabled {
             (text.as_str(), theme::TEXT_DISABLED)
+        } else if look.small && !focused {
+            (text.as_str(), theme::TEXT_MUTED)
         } else {
             (text.as_str(), theme::TEXT)
         };
@@ -326,7 +336,7 @@ impl Ui {
         *text != before
     }
 
-    fn edit_input(&mut self, id: Id, look: FieldLook<'_>, inner_w: f32) {
+    fn edit_input(&mut self, id: Id, look: FieldLook<'_>, pad: f32, inner_w: f32) {
         let drag = self.drag(id);
         let typed = self.typed(id);
         let key = self.key(id, |k, m| match k {
@@ -343,7 +353,7 @@ impl Ui {
         e.since = self.now();
         if let Some(d) = drag {
             let p = self.fonts.paragraph(&e.text, look.font, Wrap::No, 0.0);
-            let at = p.position((d.x - 12.0).clamp(-1.0, inner_w + 1.0) + e.shift, 1.0);
+            let at = p.position((d.x - pad).clamp(-1.0, inner_w + 1.0) + e.shift, 1.0);
             match (d.phase, d.clicks) {
                 (Phase::Start, 2) => (e.from, e.to) = word_at(&units(&e.text), at),
                 (Phase::Start, 3..) => (e.from, e.to) = (0, units(&e.text).len()),

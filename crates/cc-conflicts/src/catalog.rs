@@ -37,15 +37,15 @@ pub enum Category {
     Driver,
 }
 
-/// How the start dialog treats an entry (ADR 0001 #31).
+/// How the check at the start treats an entry (ADR 0001 #31).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Class {
-    /// A full RGB suite (SignalRGB, OpenRGB, iCUE, Armoury Crate / Aura, ...). May appear in the start dialog when
-    /// it affects one of our visible devices.
+    /// A full RGB suite (SignalRGB, OpenRGB, iCUE, Armoury Crate / Aura, ...). The panel opens by itself when it
+    /// affects one of our devices.
     Suite,
     /// Any other software (vendor tools such as G HUB, Wootility, MSI Center, the LampArray service, monitors,
-    /// drivers). Listed on the Conflicts page only, never in the start dialog.
+    /// drivers). It is listed, but the panel does not open for it.
     VendorTool,
 }
 
@@ -104,7 +104,7 @@ pub struct Entry {
     pub vendor: String,
     /// Kind of software.
     pub category: Category,
-    /// Suite or vendor tool; decides whether the entry can appear in the start dialog.
+    /// Suite or vendor tool; the panel opens by itself only for suites.
     pub class: Class,
     /// Executable names (case-insensitive, `*` wildcard). Also matched against the executable of autostart
     /// entries.

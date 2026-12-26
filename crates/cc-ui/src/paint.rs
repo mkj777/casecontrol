@@ -85,8 +85,15 @@ impl Ui {
                                 dashed: *dashed,
                             },
                         ),
-                        Draw::Shades(a, radius, hue) => Step::Shades(at(a), radius * scale, *hue),
-                        Draw::Hues(a, radius) => Step::Hues(at(a), radius * scale),
+                        Draw::Disc(a) => Step::Disc(at(a), fade),
+                        Draw::Band(a, radius, colors, soft) => {
+                            let colors = if fade < 1.0 {
+                                colors.iter().map(|c| c.fade(fade)).collect()
+                            } else {
+                                colors.clone()
+                            };
+                            Step::Band(at(a), radius * scale, colors, *soft)
+                        }
                         Draw::Slider { .. } => continue,
                     };
                     scene.push(step, clip);
@@ -153,7 +160,7 @@ impl Ui {
                 fill: s.fill.fade(fade),
                 line: if around { line } else { 0 },
                 stroke: s.line.fade(fade),
-                dashed: s.dashed,
+                dashed: false,
             };
             scene.push(Step::Shape(r, shape), clip);
         }
@@ -163,8 +170,6 @@ impl Ui {
         for (bit, part) in [
             (side::LEFT, IRect::new(r.l, r.t, r.l + line, r.b)),
             (side::TOP, IRect::new(r.l, r.t, r.r, r.t + line)),
-            (side::RIGHT, IRect::new(r.r - line, r.t, r.r, r.b)),
-            (side::BOTTOM, IRect::new(r.l, r.b - line, r.r, r.b)),
         ] {
             if s.sides & bit != 0 {
                 scene.push(Step::Shape(part, plain(s.line.fade(fade), 0.0)), clip);

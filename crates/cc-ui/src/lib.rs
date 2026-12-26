@@ -14,6 +14,7 @@ pub mod icons;
 mod layout;
 mod paint;
 pub mod scene;
+mod spot;
 pub mod stage;
 pub mod style;
 pub mod text;

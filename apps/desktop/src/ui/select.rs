@@ -4,8 +4,6 @@
 use std::collections::BTreeSet;
 use std::ops::Range;
 
-use cc_core::Rgb;
-
 /// Places in the LED buffer.
 pub type Selection = BTreeSet<usize>;
 
@@ -51,12 +49,6 @@ pub fn zone(sel: &mut Selection, leds: Range<usize>, ctrl: bool) {
         sel.clear();
     }
     sel.extend(leds);
-}
-
-/// `colors` with `color` on the LEDs in `on`.
-pub fn paint(colors: &[Rgb], on: &Selection, color: Rgb) -> Vec<Rgb> {
-    let paint = |(i, c): (usize, &Rgb)| if on.contains(&i) { color } else { *c };
-    colors.iter().enumerate().map(paint).collect()
 }
 
 #[cfg(test)]
@@ -112,12 +104,5 @@ mod tests {
         assert_eq!(sel, set(&[4, 5, 6]));
         zone(&mut sel, 2..2, true);
         assert_eq!(sel, set(&[4, 5, 6]), "a zone without LEDs");
-    }
-
-    #[test]
-    fn paint_only_touches_the_given_leds() {
-        let (r, b) = (Rgb::new(0xFF, 0, 0), Rgb::BLACK);
-        assert_eq!(paint(&[b, b, b], &set(&[1]), r), [b, r, b]);
-        assert_eq!(paint(&[b, b], &set(&[5]), r), [b, b], "no LED there");
     }
 }

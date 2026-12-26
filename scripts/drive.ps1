@@ -1,19 +1,22 @@
-# Starts CaseControl with sample devices, uses it by the names on screen and saves pictures of the whole window.
+# Starts CaseControl with sample devices, uses it by the names on screen and saves pictures of the whole panel.
 #
 #   cargo build -p casecontrol-desktop --features demo
-#   pwsh scripts/drive.ps1 -Out <folder> -Do 'click Settings; click "Start minimized"; shot settings'
+#   pwsh scripts/drive.ps1 -Out <folder> -Do 'click Settings; click "Start with Windows"; shot settings'
 #
 # Things are found by the name a screen reader says (`tree` lists them), so this also tries the accessibility tree. The
-# input is posted to the window: it works while the PC is locked, and the real pointer stays where it is.
+# input is posted to the window, so the real pointer stays where it is. All of it happens on a desktop of its own that
+# nobody sees: the panel closes as soon as someone uses another window, and nobody is disturbed.
 param(
-  # What to do, separated by ";": click|rclick|hover <name>, drag <name> <dx> <dy>, type <text>, key <Tab|Enter|...>,
-  # wheel <notches>, size <w> <h>, wait <ms>, shot <name>, tree
+  # What to do, separated by ";": click|rclick|hover <name>, drag <name> <dx> <dy>, wheel <name> <notches>, type <text>,
+  # key <Tab|Enter|1|...>, wait <ms>, shot <name>, tree
   [string]$Do = 'shot start',
   # Folder for the pictures.
   [string]$Out = "$env:TEMP\casecontrol-shots",
   # Folder for settings and profiles; a new one gets the sample ones. Without it they are gone afterwards.
   [string]$Data = "$env:TEMP\casecontrol-drive-$PID",
-  [string]$Exe = "$PSScriptRoot\..\target\debug\casecontrol-desktop.exe"
+  [string]$Exe = "$PSScriptRoot\..\target\debug\casecontrol-desktop.exe",
+  # On the desktop in use. Then nothing else may be used meanwhile.
+  [switch]$Here
 )
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing, UIAutomationClient, UIAutomationTypes
@@ -26,12 +29,40 @@ Add-Type -Namespace CaseControl -Name Win -MemberDefinition @'
 [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr h);
 [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out Rect r);
 [DllImport("user32.dll")] public static extern bool ScreenToClient(IntPtr h, ref Point p);
-[DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int hh, uint flags);
 [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
 [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr dc, uint flags);
 [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr context);
 [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr h, out Rect r);
+[StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] public struct Start { public int Size; public string R1; public string Desktop; public string Title; public int X, Y, W, H, Cols, Rows, Fill, Flags; public short Show, R2; public IntPtr R3, In, Out, Err; }
+[StructLayout(LayoutKind.Sequential)] public struct Started { public IntPtr Process, Thread; public int Id, ThreadId; }
+[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr CreateDesktop(string name, IntPtr device, IntPtr mode, int flags, uint access, IntPtr security);
+[DllImport("user32.dll")] public static extern bool CloseDesktop(IntPtr desktop);
+[DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] public static extern bool CreateProcess(string app, System.Text.StringBuilder line, IntPtr a, IntPtr b, bool inherit, uint flags, IntPtr environment, string folder, ref Start start, out Started started);
 '@
+if (-not $Here) {
+  $name = "casecontrol-drive-$PID"
+  $desktop = [CaseControl.Win]::CreateDesktop($name, 0, 0, 0, 0x10000000, 0)
+  if ($desktop -eq 0) { throw 'Windows gave no desktop. With -Here it runs on the one in use.' }
+  $env:CASECONTROL_DRIVE = $PSBoundParameters | ConvertTo-Json -Compress
+  $run = "[Console]::OutputEncoding = [Text.Encoding]::UTF8; `$all = ConvertFrom-Json `$env:CASECONTROL_DRIVE -AsHashtable; & '$PSCommandPath' -Here @all"
+  $line = [Text.StringBuilder]::new("`"$((Get-Process -Id $PID).Path)`" -NoProfile -Command `"$run`"")
+  $pipe = [IO.Pipes.AnonymousPipeServerStream]::new('In', 'Inheritable')
+  $start = [CaseControl.Win+Start]@{ Desktop = "winsta0\$name"; Flags = 0x100 }
+  $start.Size = [Runtime.InteropServices.Marshal]::SizeOf($start)
+  $start.Out = $start.Err = $pipe.ClientSafePipeHandle.DangerousGetHandle()
+  $started = [CaseControl.Win+Started]::new()
+  if (-not [CaseControl.Win]::CreateProcess([NullString]::Value, $line, 0, 0, $true, 0x08000000, 0, [NullString]::Value, [ref]$start, [ref]$started)) {
+    throw 'PowerShell did not start on the new desktop'
+  }
+  $child = Get-Process -Id $started.Id
+  [void]$child.Handle
+  $pipe.DisposeLocalCopyOfClientHandle()
+  $reader = [IO.StreamReader]::new($pipe, [Text.Encoding]::UTF8)
+  while ($null -ne ($text = $reader.ReadLine())) { $text }
+  $child.WaitForExit()
+  [void][CaseControl.Win]::CloseDesktop($desktop)
+  exit $child.ExitCode
+}
 [void][CaseControl.Win]::SetProcessDpiAwarenessContext([IntPtr](-4))
 New-Item -ItemType Directory -Force $Out, $Data | Out-Null
 $env:CASECONTROL_DEMO = (Resolve-Path $Data).Path
@@ -84,12 +115,14 @@ function Click($name, $down, $button) {
 }
 $keys = @{ Tab = 9; Enter = 13; Escape = 27; Space = 32; PageUp = 33; PageDown = 34; End = 35; Home = 36; Left = 37
   Up = 38; Right = 39; Down = 40; Delete = 46; Backspace = 8; Menu = 93 }
+1..9 | ForEach-Object { $keys["$_"] = 48 + $_ }
 
 try {
   foreach ($step in $Do.Split(';')) {
     $what, [string[]]$rest = [regex]::Matches($step, '"([^"]*)"|\S+') | ForEach-Object { $_.Groups[1].Success ? $_.Groups[1].Value : $_.Value }
-    # numbers at the end belong to `drag`, everything else is one name
-    $name = ($what -eq 'drag' ? $rest[0..($rest.Count - 3)] : $rest) -join ' '
+    # numbers at the end belong to `drag` and `wheel`, everything else is one name
+    $numbers = @{ drag = 2; wheel = 1 }[$what] ?? 0
+    $name = ($rest | Select-Object -SkipLast $numbers) -join ' '
     switch ($what) {
       'click' { Click $name 0x201 1 }
       'rclick' { Click $name 0x204 2 }
@@ -102,23 +135,16 @@ try {
       }
       'type' { $name.ToCharArray() | ForEach-Object { [void][CaseControl.Win]::PostMessage($window, 0x102, [int]$_, 1) } }
       'key' {
+        if (-not $keys[$name]) { throw "Unknown key '$name'. Known are $($keys.Keys -join ', ')." }
         # the high bits say that the key was down and goes up; without them Windows types a second character
         [void][CaseControl.Win]::PostMessage($window, 0x100, $keys[$name], 1)
         [void][CaseControl.Win]::PostMessage($window, 0x101, $keys[$name], [int64]0xC0000001)
       }
       'wheel' {
-        $r = $root.Current.BoundingRectangle
+        # unlike the other mouse messages this one says where it is on the screen
+        $r = (Find $name).Current.BoundingRectangle
         $at = ([int64]($r.Y + $r.Height / 2) -shl 16) -bor ([int64]($r.X + $r.Width / 2) -band 0xffff)
-        [void][CaseControl.Win]::PostMessage($window, 0x20A, [int64](120 * [int]$name) -shl 16, $at)
-      }
-      'size' {
-        $k = [CaseControl.Win]::GetDpiForWindow($window) / 96
-        # the size of what is seen: the window around it is a little larger
-        $r = [CaseControl.Win+Rect]::new(); $seen = [CaseControl.Win+Rect]::new()
-        [void][CaseControl.Win]::GetWindowRect($window, [ref]$r)
-        [void][CaseControl.Win]::GetClientRect($window, [ref]$seen)
-        $w = [int]$rest[0] * $k + $r.R - $r.L - $seen.R; $h = [int]$rest[1] * $k + $r.B - $r.T - $seen.B
-        [void][CaseControl.Win]::SetWindowPos($window, 0, 0, 0, $w, $h, 0x16)
+        [void][CaseControl.Win]::PostMessage($window, 0x20A, [int64](120 * [int]$rest[-1]) -shl 16, $at)
       }
       'wait' { Start-Sleep -Milliseconds ([int]$name) }
       'tree' {
@@ -138,7 +164,7 @@ try {
         $dc = $canvas.GetHdc()
         [void][CaseControl.Win]::PrintWindow($window, $dc, 2)
         $canvas.ReleaseHdc($dc)
-        # the window is larger than what is seen of it: its sides can be grabbed a little outside
+        # only what is inside its border
         $seen = [CaseControl.Win+Rect]::new(); $corner = [CaseControl.Win+Point]::new()
         $corner.X = $r.L; $corner.Y = $r.T
         [void][CaseControl.Win]::GetClientRect($window, [ref]$seen)

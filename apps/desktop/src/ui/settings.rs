@@ -1,40 +1,40 @@
-//! The Settings page. Every change is saved and applied at once.
+//! The settings (ADR 0001 #42, #50). Every change is saved and applied at once.
 //!
-//! "Apply colours before sign-in" and "Save colours to the devices" ask for permission or write to devices, which can
-//! take long, so each of them is only out of order while it is itself at work (ADR 0001 #42).
+//! "Apply colours before sign-in" and "Save colours to the devices" ask for permission or write to devices, which can take
+//! long, so each of them is only out of order while it is itself at work.
 
-use cc_ui::style::{Align, Style};
-use cc_ui::theme::{self, MD, SM};
-use cc_ui::ui::Ui;
-use cc_ui::widgets::{self as w, Button, NumberField, Slider, Tone};
+use cc_core::Rgb;
+use cc_ui::icons;
+use cc_ui::style::Style;
+use cc_ui::theme::{self, SM};
+use cc_ui::ui::{Access, Role, Ui};
+use cc_ui::widgets::{self as w, Button, NumberField, Tone};
 
-use super::App;
+use super::home::{GAP, SIDE};
 use super::model::family_label;
-use super::parts::{self, hidden_title};
+use super::parts::header;
+use super::picker::{Picker, color_button};
+use super::{App, Page};
 use crate::commands;
 use crate::core::Exit;
 use crate::prefs::{SettingsPatch, SettingsView};
 use crate::state::AppState;
 use crate::updater::{InstallOutcome, UpdateStatus};
 
-/// Widest a row with a label on the left and a control on the right gets.
-const ROW: f32 = 640.0;
-
-const RATE_HINT: &str = "How often per second a device gets new colours while you edit, 1 to 60.";
-
-/// The state of the page.
+/// The state of the view.
 #[derive(Debug, Default)]
 pub struct Settings {
     view: Option<SettingsView>,
-    error: Option<String>,
     /// A change is being saved.
     saving: bool,
-    /// The two switches that work on their own.
-    before_sign_in: bool,
+    /// The two switches that work on their own. Windows may be asking for permission meanwhile.
+    pub before_sign_in: bool,
     to_devices: bool,
-    /// The frame rate while its slider is dragged.
-    rate: Option<i64>,
-    update_error: Option<String>,
+    /// The colour for new devices while it is picked, until it is saved.
+    new_color: Option<Rgb>,
+    picker: Picker,
+    /// What is rarely needed is shown.
+    advanced: bool,
     installing: bool,
 }
 
@@ -46,9 +46,9 @@ enum Own {
 }
 
 impl App {
-    /// Opens the page with what is stored.
+    /// Opens the view with what is stored.
     pub(super) fn open_settings(&mut self) {
-        (self.settings.error, self.settings.update_error) = (None, None);
+        self.settings.advanced = false;
         self.read_settings();
     }
 
@@ -57,17 +57,16 @@ impl App {
         self.settings.view = Some(commands::settings_view(&self.core.state));
     }
 
-    /// Saves a change. The page shows it at once, and what is really stored when it is done.
+    /// Saves a change. The view shows it at once, and what is really stored when it is done.
     fn change_settings(&mut self, patch: SettingsPatch) {
         self.settings.saving = true;
-        self.settings.error = None;
+        self.error = None;
         self.core.job(
             "cc-settings",
             move |core| commands::set_settings(&core.state, &patch),
             |app, saved| {
                 app.settings.saving = false;
-                app.settings.rate = None;
-                app.settings.error = saved.err();
+                app.error = saved.err();
                 app.read_settings();
                 app.read_devices();
             },
@@ -75,7 +74,7 @@ impl App {
     }
 
     fn flip(&mut self, which: Own, on: bool) {
-        self.settings.error = None;
+        self.error = None;
         *self.settings.busy(which) = true;
         let run = match which {
             Own::BeforeSignIn => commands::set_apply_before_sign_in,
@@ -86,157 +85,208 @@ impl App {
             move |core| run(&core.state, on),
             move |app, done| {
                 *app.settings.busy(which) = false;
-                app.settings.error = done.err();
+                app.error = done.err();
                 app.read_settings();
             },
         );
     }
 
     pub(super) fn settings_page(&mut self, ui: &mut Ui) {
-        hidden_title(ui, "Settings");
-        let saving_fails = self.settings.view.as_ref().and_then(|v| v.save_error.clone());
-        let error = self
-            .settings
-            .error
-            .clone()
-            .filter(|e| Some(e) != saving_fails.as_ref());
-        let messages: Vec<_> = parts::error(&saving_fails)
-            .into_iter()
-            .chain(parts::error(&error))
-            .collect();
-        parts::messages(ui, &messages);
-        ui.boxed(Style::col().gap(56.0), |ui| {
+        ui.boxed(Style::col().rigid().gap(GAP).pads(SIDE, SIDE, SIDE, 0.0), |ui| {
+            header(self, ui, "Settings", |_, _| {});
+        });
+        let list = Style::col().fill().scroll().gap(GAP).pads(SIDE, GAP, SIDE, SIDE);
+        ui.named(ui.id(("settings", self.visits)), list, |ui| {
+            let fails = self.settings.view.as_ref().and_then(|v| v.save_error.clone());
+            if let Some(error) = &fails {
+                w::notice(ui, Tone::Error, error, &[]);
+            }
+            // the same error twice says nothing more
+            if self.error == fails {
+                self.error = None;
+            }
+            self.messages(ui);
             if let Some(view) = self.settings.view.clone() {
                 self.stored(ui, view);
             }
-            group(ui, "About", |ui| self.about(ui));
+            self.version(ui);
         });
     }
 
     fn stored(&mut self, ui: &mut Ui, mut view: SettingsView) {
         let fixed = view.save_error.is_some();
         let off = self.settings.saving || fixed;
-        let mut patch = None;
-        group(ui, "Startup", |ui| {
-            if let Some(on) = w::switch(ui, "Start with Windows", "", view.autostart, off) {
-                view.autostart = on;
-                patch = Some(SettingsPatch {
-                    autostart: Some(on),
-                    ..SettingsPatch::default()
-                });
+        let mut patch = SettingsPatch::default();
+        if let Some(on) = w::switch(ui, "Start with Windows", "", view.autostart, off) {
+            (view.autostart, patch.autostart) = (on, Some(on));
+        }
+        if let Some(on) = w::switch(
+            ui,
+            "Start in the notification area",
+            "",
+            view.start_minimized,
+            off,
+        ) {
+            (view.start_minimized, patch.start_minimized) = (on, Some(on));
+        }
+        let busy = self.settings.before_sign_in || fixed;
+        let hint = "Windows asks for permission once.";
+        if let Some(on) = w::switch(
+            ui,
+            "Apply colours before sign-in",
+            hint,
+            view.apply_before_sign_in,
+            busy,
+        ) {
+            self.flip(Own::BeforeSignIn, on);
+        }
+        let on = view.keep_colors_on_sign_out;
+        if let Some(on) = w::switch(ui, "Keep colours when signing out", "", on, off) {
+            (view.keep_colors_on_sign_out, patch.keep_colors_on_sign_out) = (on, Some(on));
+        }
+        ui.boxed(Style::col().gap(4.0), |ui| {
+            let busy = self.settings.to_devices || fixed;
+            let hint = "They light up from power-on, even without CaseControl.";
+            if let Some(on) = w::switch(
+                ui,
+                "Save colours to the devices",
+                hint,
+                view.save_to_devices,
+                busy,
+            ) {
+                self.flip(Own::ToDevices, on);
             }
-            if let Some(on) = w::switch(ui, "Start minimized", "", view.start_minimized, off) {
-                view.start_minimized = on;
-                patch = Some(SettingsPatch {
-                    start_minimized: Some(on),
-                    ..SettingsPatch::default()
-                });
-            }
-            let hint = "Needs administrator rights to turn on or off.";
-            let busy = self.settings.before_sign_in || fixed;
-            let on = view.apply_before_sign_in;
-            if let Some(on) = w::switch(ui, "Apply colours before sign-in", hint, on, busy) {
-                self.flip(Own::BeforeSignIn, on);
-            }
-        });
-        group(ui, "Hardware", |ui| {
-            let on = view.keep_colors_on_sign_out;
-            if let Some(on) = w::switch(ui, "Keep colours when signing out", "", on, off) {
-                view.keep_colors_on_sign_out = on;
-                patch = Some(SettingsPatch {
-                    keep_colors_on_sign_out: Some(on),
-                    ..SettingsPatch::default()
-                });
-            }
-            ui.boxed(Style::col().gap(8.0).max_w(ROW), |ui| {
-                let hint = "Devices that can store lighting show it from power-on. Writes their memory at most once \
-                            per session.";
-                let busy = self.settings.to_devices || fixed;
-                if let Some(on) = w::switch(ui, "Save colours to the devices", hint, view.save_to_devices, busy) {
-                    self.flip(Own::ToDevices, on);
-                }
-                if let Some(note) = &view.save_to_devices_note {
-                    ui.text_select("save note", note, SM, theme::TEXT_MUTED);
-                }
-            });
-        });
-        group(ui, "Updates", |ui| {
-            if let Some(rate) = self.frame_rate(ui, view.frame_rate, off) {
-                view.frame_rate = rate;
-                patch = Some(SettingsPatch {
-                    frame_rate: Some(rate),
-                    ..SettingsPatch::default()
-                });
+            if let Some(note) = &view.save_to_devices_note {
+                ui.text_select("save note", note, SM, theme::TEXT_MUTED);
             }
         });
-        group(ui, "Device detectors", |ui| {
-            for (family, on) in &mut view.detectors {
-                if let Some(to) = w::switch(ui, family_label(family), "", *on, off) {
-                    *on = to;
-                    let detectors = [(family.clone(), to)].into();
-                    patch = Some(SettingsPatch {
-                        detectors: Some(detectors),
-                        ..SettingsPatch::default()
-                    });
-                }
-            }
-        });
-        if let Some(patch) = patch {
+        self.new_device_color(ui, fixed);
+        self.found_devices(ui);
+        self.programs_line(ui);
+        self.advanced(ui, &mut view, &mut patch, off);
+        if patch != SettingsPatch::default() {
             self.settings.view = Some(view);
             self.change_settings(patch);
         }
     }
 
-    /// A slider and a field for the same number. Returns a new one once it is settled.
-    fn frame_rate(&mut self, ui: &mut Ui, now: u32, off: bool) -> Option<u32> {
-        const NAME: &str = "Frame rate";
-        let mut out = None;
-        ui.boxed(Style::col().gap(8.0).max_w(ROW), |ui| {
-            ui.text(NAME, MD, theme::TEXT_MUTED);
-            ui.boxed(Style::row().gap(12.0), |ui| {
-                let shown = self.settings.rate.unwrap_or(now.into());
-                let slide = Slider {
-                    name: NAME,
-                    value: shown as f32,
-                    min: 1.0,
-                    max: 60.0,
-                    step: 1.0,
-                    disabled: off,
-                }
-                .show(ui, Style::row().w(320.0));
-                if let Some(s) = slide {
-                    self.settings.rate = Some(s.value as i64);
-                    out = s.done.then_some(s.value as i64);
-                }
-                let typed = ui.boxed(Style::row(), |ui| {
-                    NumberField {
-                        name: "Frames per second",
-                        value: self.settings.rate.unwrap_or(now.into()),
-                        min: 1,
-                        max: 60,
-                        disabled: off,
-                    }
-                    .show(ui)
-                });
-                out = typed.or(out);
-            });
-            ui.text_wrap(RATE_HINT, SM, theme::TEXT_MUTED);
+    /// The colour a device gets that nothing else is known for (ADR 0001 #37).
+    fn new_device_color(&mut self, ui: &mut Ui, off: bool) {
+        let state = &self.core.state;
+        let now = self.settings.new_color.unwrap_or(state.settings().default_color);
+        let picker = &mut self.settings.picker;
+        let picked = line(ui, "Colour for new devices", "", |ui| {
+            color_button(ui, picker, "Colour for new devices", now, off)
         });
-        let out = out?;
-        self.settings.rate = Some(out);
-        let rate = u32::try_from(out).unwrap_or(1);
-        if rate == now {
-            self.settings.rate = None;
-            return None;
+        let Some(picked) = picked else {
+            return;
+        };
+        self.error = None;
+        self.settings.new_color = Some(picked.color);
+        commands::set_default_color(state, picked.color);
+        if picked.done {
+            self.core.job(
+                "cc-settings",
+                move |core| commands::save_default_color(&core.state, picked.color),
+                |app, saved| {
+                    app.settings.new_color = None;
+                    app.error = saved.err();
+                },
+            );
         }
-        Some(rate)
     }
 
-    fn about(&mut self, ui: &mut Ui) {
+    fn found_devices(&mut self, ui: &mut Ui) {
+        let list = self.devices.clone();
+        let alone = list
+            .devices
+            .iter()
+            .filter(|d| self.is_hidden(&d.description.info.id))
+            .count();
+        let mut text = match (self.found && !self.scanning, list.devices.len()) {
+            (false, _) => "Looking…".to_owned(),
+            (_, n) => format!("{n} found"),
+        };
+        if alone > 0 {
+            text += &format!(", {alone} left alone");
+        }
+        if !list.failures.is_empty() {
+            text += &format!(", {} not started", list.failures.len());
+        }
+        line(ui, "Devices", &text, |ui| self.look_again(ui));
+    }
+
+    fn programs_line(&mut self, ui: &mut Ui) {
+        let text = self
+            .interfering()
+            .map_or_else(|| "None interferes".to_owned(), |(text, _)| text);
+        line(ui, "Other lighting software", &text, |ui| {
+            if Button::new("Show").small().show(ui) {
+                self.go = Some(Page::Programs);
+            }
+        });
+    }
+
+    /// What is rarely needed, folded.
+    fn advanced(&mut self, ui: &mut Ui, view: &mut SettingsView, patch: &mut SettingsPatch, off: bool) {
+        let id = ui.id("advanced");
+        if ui.clicked(id) {
+            self.settings.advanced = !self.settings.advanced;
+        }
+        let open = self.settings.advanced;
+        let access = Access::new(Role::Button, "Advanced").expanded(open);
+        let style = Style::row().gap(16.0).radius(6.0).click().focus();
+        ui.told(id, style, access, |ui| {
+            w::labels(ui, "Advanced", "Frame rate, kinds of devices", false);
+            let icon = if open {
+                &icons::CHEVRON_UP
+            } else {
+                &icons::CHEVRON_DOWN
+            };
+            let color = if ui.hovered(id) {
+                theme::TEXT
+            } else {
+                theme::TEXT_MUTED
+            };
+            ui.icon(icon, theme::ICON, color);
+        });
+        if !open {
+            return;
+        }
+        let inner = Style::col()
+            .gap(GAP)
+            .pads(12.0, 0.0, 0.0, 0.0)
+            .line_left(theme::BORDER_STRONG);
+        ui.boxed(inner, |ui| {
+            let hint = "How often per second a device gets new colours while you change them.";
+            let rate = line(ui, "Frame rate", hint, |ui| {
+                NumberField {
+                    name: "Frame rate",
+                    value: view.frame_rate.into(),
+                    min: 1,
+                    max: 60,
+                    disabled: off,
+                }
+                .show(ui)
+            });
+            if let Some(rate) = rate.and_then(|r| u32::try_from(r).ok()) {
+                (view.frame_rate, patch.frame_rate) = (rate, Some(rate));
+            }
+            w::caption(ui, "Look for");
+            for (family, on) in &mut view.detectors {
+                if let Some(to) = w::switch(ui, family_label(family), "", *on, off) {
+                    *on = to;
+                    patch.detectors = Some([(family.clone(), to)].into());
+                }
+            }
+        });
+    }
+
+    fn version(&mut self, ui: &mut Ui) {
         let status = self.update.status.clone();
-        let line = match &status {
+        let text = match &status {
             UpdateStatus::Disabled { reason } => reason.clone(),
-            UpdateStatus::Idle => "Not checked yet".to_owned(),
+            UpdateStatus::Idle => "Not checked for updates yet".to_owned(),
             UpdateStatus::Checking => "Checking for updates…".to_owned(),
             UpdateStatus::UpToDate => "Up to date".to_owned(),
             UpdateStatus::Downloading { version } => format!("Downloading version {version}…"),
@@ -244,66 +294,34 @@ impl App {
             UpdateStatus::Installing { version } => format!("Installing version {version}…"),
             UpdateStatus::Failed { error } => format!("Update failed: {error}"),
         };
-        w::pairs(
-            ui,
-            MD,
-            &["Name", "Version", "Build", "Updates"],
-            |ui, i| match i {
-                0 => ui.text_wrap("CaseControl", MD, theme::TEXT),
-                1 => ui.text_wrap(super::VERSION, MD, theme::TEXT),
-                2 => {
-                    let build = if cfg!(debug_assertions) {
-                        "debug"
-                    } else {
-                        "release"
-                    };
-                    ui.text_wrap(build, MD, theme::TEXT);
-                }
-                _ if matches!(status, UpdateStatus::Failed { .. }) => {
-                    ui.text_select("update failed", &line, MD, theme::TEXT);
-                }
-                _ => ui.text_wrap(&line, MD, theme::TEXT),
-            },
-        );
-        if let Some(error) = &self.settings.update_error {
-            w::notice(ui, Tone::Error, error, &[]);
-        }
-        let why_off = match &status {
-            UpdateStatus::Disabled { reason } => Some(reason.as_str()),
-            _ => None,
-        };
+        let build = if cfg!(debug_assertions) { " (debug)" } else { "" };
+        let name = format!("Version {}{build}", super::VERSION);
+        let off = matches!(status, UpdateStatus::Disabled { .. });
         let installing = self.settings.installing || matches!(status, UpdateStatus::Installing { .. });
         let busy = installing || matches!(status, UpdateStatus::Checking | UpdateStatus::Downloading { .. });
-        ui.boxed(Style::row().gap(16.0), |ui| {
-            let label = match status {
-                UpdateStatus::Checking => "Checking…",
-                UpdateStatus::Downloading { .. } => "Downloading…",
-                _ => "Check for updates",
-            };
-            let id = ui.id("check for updates");
-            let check = Button::new(label).key(id).disabled(busy || why_off.is_some());
-            if check.show(ui) {
-                self.settings.update_error = None;
-                self.check_for_updates();
+        line(ui, &name, &text, |ui| {
+            if off {
+                return;
             }
-            if let Some(reason) = why_off {
-                ui.tooltip(id, reason, Align::Start);
-            }
-            let label = if installing { "Installing…" } else { "Update now" };
-            let ready = self.update.pending.is_some() && why_off.is_none() && !busy;
-            if Button::new(label)
-                .key(ui.id("update now"))
-                .disabled(!ready)
-                .show(ui)
-            {
-                self.update_now();
+            if self.update.pending.is_some() {
+                let label = if installing { "Installing…" } else { "Update now" };
+                let button = Button::new(label).key(ui.id("update now")).small().primary();
+                if button.disabled(busy).show(ui) {
+                    self.update_now();
+                }
+            } else {
+                let check = Button::new("Check").key(ui.id("check for updates")).small();
+                if check.disabled(busy).show(ui) {
+                    self.error = None;
+                    self.check_for_updates();
+                }
             }
         });
     }
 
     /// Checks the downloaded update again; if it can be installed, the app ends for it.
     fn update_now(&mut self) {
-        self.settings.update_error = None;
+        self.error = None;
         self.settings.installing = true;
         self.core.job(
             "cc-update",
@@ -315,7 +333,7 @@ impl App {
                 }
                 Err(why) => {
                     app.settings.installing = false;
-                    app.settings.update_error = Some(refusal(why));
+                    app.error = Some(refusal(why));
                 }
             },
         );
@@ -348,9 +366,10 @@ fn refusal(why: InstallOutcome) -> String {
     }
 }
 
-fn group(ui: &mut Ui, name: &str, f: impl FnOnce(&mut Ui)) {
-    ui.boxed(Style::col().gap(16.0), |ui| {
-        w::heading(ui, name);
-        f(ui);
-    });
+/// A label, smaller below it what there is to know, and a control at the right.
+fn line<R>(ui: &mut Ui, label: &str, hint: &str, f: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.boxed(Style::row().gap(16.0).min_h(theme::CONTROL_SM), |ui| {
+        w::labels(ui, label, hint, false);
+        ui.boxed(Style::row().rigid(), f)
+    })
 }

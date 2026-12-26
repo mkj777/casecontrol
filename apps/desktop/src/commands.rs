@@ -1,4 +1,4 @@
-//! What the pages and the tray menu can do: everything that changes a device, a profile or a setting, with the checks
+//! What the panel and the tray menu can do: everything that changes a device, a profile or a setting, with the checks
 //! that keep hidden devices and zones dark and the saves that go with it.
 //!
 //! Errors are sentences for the user. What takes its time (a device's answer can take up to 3 s, a file, a scan) says
@@ -9,13 +9,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use cc_config::Profile;
 use cc_core::{DeviceId, ModeState, Rgb};
 use cc_engine::{
-    ApplyReport, DetectFailure, DeviceView, EngineHandle, LightingView, ReleaseReport, mask_hidden_zones,
+    ApplyReport, DetectFailure, DeviceView, EngineHandle, LightingView, ReleaseReport, Snapshot,
+    mask_hidden_zones,
 };
 
 use crate::conflict_actions::{
-    ActionReport, check_catalogue_id, conflict_view, known_devices, run_and_report, run_scan, scan_and_keep,
-    set_dont_ask_in,
+    ActionReport, check_catalogue_id, conflict_view, run_and_report, run_scan, scan_and_keep, set_dont_ask_in,
 };
+use crate::conflict_plan::{ResolveItem, plan_autostart, plan_resolve};
 use crate::conflicts::ConflictScan;
 use crate::hidden::{
     HiddenEntry, hidden_device_error, hidden_devices, hidden_view, hidden_zone_map, hidden_zones,
@@ -23,10 +24,9 @@ use crate::hidden::{
 };
 use crate::prefs::{SettingsPatch, SettingsView, apply_patch, record_zone_size};
 use crate::profiles::{ProfileList, duplicate_name, last_after_rename, next_profile_name, plan_delete};
-use crate::startup::{CloseTarget, ResolveRequest, plan_autostart, plan_close, plan_resolve};
 use crate::state::AppState;
 
-/// What the Lighting page and the device view show.
+/// What the panel shows of the devices.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeviceList {
     /// Controlled devices, sorted by kind, then name.
@@ -122,7 +122,7 @@ pub fn set_direct(state: &AppState, id: &DeviceId, mut colors: Vec<Rgb>) -> Resu
     Ok(())
 }
 
-/// Switches a device to a hardware mode. Refused for a hidden device. Waits for the device.
+/// Switches a device to a hardware mode. Refused for a device that is left alone. Waits for the device.
 pub fn set_mode(state: &AppState, id: &DeviceId, mode: ModeState) -> Result<(), String> {
     let engine = state.engine()?;
     visible_device(state, id)?;
@@ -202,6 +202,49 @@ pub fn take_over_all(state: &AppState) -> Result<(), String> {
     state.profile_changed();
     tracing::info!("take over all");
     Ok(())
+}
+
+/// Takes over one device as [`take_over_all`] does, at the brightness it had. Returns at once.
+pub fn take_over(state: &AppState, id: &DeviceId) -> Result<(), String> {
+    let brightness = describe(state.engine()?, id)?.brightness;
+    set_device_brightness(state, id, brightness)
+}
+
+/// Takes changes back: the devices show again what they did when `to` was taken (ADR 0001 #50), and the active profile
+/// forgets those that had never been set. Waits for the devices.
+pub fn restore(state: &AppState, to: &Snapshot) -> Result<(), String> {
+    let lock = state.profile_lock();
+    let engine = state.engine()?;
+    let master = to.master_brightness();
+    let dimmed = engine.lighting().master_brightness != master;
+    let report = engine.restore(to);
+    state.profile_changed();
+    let unset: Vec<_> = report.applied.iter().filter(|id| to.was_unset(id)).collect();
+    if !unset.is_empty() {
+        state.forget_in_profile_locked(&lock, &unset);
+    }
+    drop(lock);
+    if dimmed {
+        save_master_brightness(state, master)?;
+    }
+    all_applied(state, &report)
+}
+
+/// An error that names the devices of `report` that could not be set, if there are any.
+pub fn all_applied(state: &AppState, report: &ApplyReport) -> Result<(), String> {
+    if report.failed.is_empty() {
+        return Ok(());
+    }
+    let name = |id| {
+        let device = state.engine().ok().and_then(|e| e.device(id));
+        device.map_or_else(|| id.to_string(), |d| d.description.info.name.clone())
+    };
+    let failed: Vec<_> = report
+        .failed
+        .iter()
+        .map(|f| format!("{}: {}", name(&f.id), f.error))
+        .collect();
+    Err(format!("Some devices could not be set. {}", failed.join("; ")))
 }
 
 /// Sets the colour a takeover shows on a device with neither a setting nor a readback (ADR 0001 #36). Devices already
@@ -356,23 +399,23 @@ pub fn profiles(state: &AppState) -> ProfileList {
     })
 }
 
-/// The start dialog's Proceed: per program close it and/or turn its autostart off. Everything that needs
-/// administrator rights runs behind one UAC prompt. Returns per-action results and the scan afterwards. Takes long.
-pub fn resolve_conflicts(state: &AppState, request: &ResolveRequest) -> Result<ActionReport, String> {
+/// Closes programs, keeps them from starting with Windows, or both. What is to be closed is looked up anew; what needs
+/// administrator rights (a service, a process this user may not end) runs in the elevated helper behind one UAC prompt.
+/// Returns per-action results and the scan afterwards. Takes long.
+pub fn resolve_conflicts(state: &AppState, items: &[ResolveItem]) -> ActionReport {
     let report = run_scan(state);
-    let (_, visible) = known_devices(state);
-    let plan = plan_resolve(request, &report, &visible, cc_conflicts::current_session_id());
+    let plan = plan_resolve(items, &report, cc_conflicts::current_session_id());
     tracing::info!(
-        programs = request.items.len(),
+        programs = items.len(),
         actions = plan.actions.len(),
         refused = plan.refused.len(),
-        "resolving start-up conflicts on user request"
+        "closing programs on user request"
     );
-    Ok(run_and_report(state, &report, &plan.actions, plan.refused))
+    run_and_report(state, &report, &plan.actions, plan.refused)
 }
 
-/// The Conflicts page's Turn off (`enabled = false`) / Re-enable (`true`) of a finding's autostart. Works for every
-/// finding, vendor tools included. Takes long.
+/// Keeps a program from starting with Windows, or lets it start again. Works for every finding, vendor tools included.
+/// Takes long.
 pub fn set_autostart(state: &AppState, entry: &str, enabled: bool) -> Result<ActionReport, String> {
     let report = run_scan(state);
     let remembered = state.settings().conflicts.previous_start_types.clone();
@@ -381,7 +424,7 @@ pub fn set_autostart(state: &AppState, entry: &str, enabled: bool) -> Result<Act
     Ok(run_and_report(state, &report, &actions, Vec::new()))
 }
 
-/// Sets or clears "Don't ask again" for catalogue entry `entry`. Returns the view of the last scan with the new
+/// Clears or sets "Warn about it" for catalogue entry `entry`. Returns the view of the last scan with the new
 /// setting. Writes a file, and scans if nothing was scanned yet.
 pub fn set_dont_ask(state: &AppState, entry: &str, dont_ask: bool) -> Result<ConflictScan, String> {
     check_catalogue_id(entry)?;
@@ -398,17 +441,7 @@ pub fn set_dont_ask(state: &AppState, entry: &str, dont_ask: bool) -> Result<Con
     })
 }
 
-/// The Conflicts page's End process / Stop service: closes `targets` of finding `entry` (any class). The targets
-/// are re-checked against a fresh scan; a service stop (and a process this user may not end) runs in the elevated
-/// helper behind one UAC prompt. Returns per-action results and the scan afterwards. Takes long.
-pub fn close_program(state: &AppState, entry: &str, targets: &[CloseTarget]) -> Result<ActionReport, String> {
-    let report = run_scan(state);
-    let actions = plan_close(entry, targets, &report, cc_conflicts::current_session_id())?;
-    tracing::info!(entry = %entry, actions = actions.len(), "closing a program on user request");
-    Ok(run_and_report(state, &report, &actions, Vec::new()))
-}
-
-/// The Settings page's view of the current settings, with the line under "Save colours to the devices".
+/// The settings as the panel shows them, with what is said under "Save colours to the devices".
 pub fn settings_view(state: &AppState) -> SettingsView {
     SettingsView {
         save_to_devices_note: state.save_note(),
@@ -508,7 +541,7 @@ pub fn set_apply_before_sign_in(state: &AppState, on: bool) -> Result<(), String
     }
 }
 
-/// The text the Settings page shows when the start-up task was not changed: the elevated helper's refusals are
+/// The text the settings show when the start-up task was not changed: the elevated helper's refusals are
 /// complete sentences meant to be shown as they are (a prompt approved with another account, a request owned by
 /// Administrators, a task under our name that is not ours) and name no direction, so they fit switching on and off
 /// alike; a short reason gets a lead that says what failed ("not created" / "not removed").

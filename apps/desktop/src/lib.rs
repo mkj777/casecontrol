@@ -1,25 +1,26 @@
-//! CaseControl, a native Windows app: one process, one window drawn by `cc-ui`, an icon in the notification area.
+//! CaseControl, a native Windows app: one process, an icon in the notification area and a panel next to the clock,
+//! drawn by `cc-ui` ([`ui`], ADR 0001 #49, #50).
 //!
-//! [`run`] shows the window first and then looks for the devices beside it ([`core`]). Closing the window hides it and
-//! frees everything it needed; the colours stay, and the process does nothing until something happens. Every device is
+//! [`run`] shows the panel first and then looks for the devices beside it ([`core`]). Closing the panel frees
+//! everything it needed; the colours stay, and the process does nothing until something happens. Every device is
 //! let go exactly once at the end ([`core::Core::stop`]), whatever ends the app: Quit in the tray menu, a second
 //! instance started with `--quit`, Update now, the uninstaller, sign-out and shutdown. That writes a pending profile
 //! change, saves the colours to the devices when that switch is on, and releases the devices or keeps the colours on
 //! them depending on why the app closes ([`power`], ADR 0001 #42). A `--quit` process itself never opens a device.
 //!
 //! There is always exactly one active profile, created as "Profile 1" when none exists; every change to what a device
-//! shows is saved into it ([`autosave`], ADR 0001 #40). Devices and zones the user hid are kept out of control
-//! ([`hidden`], ADR 0001 #26).
+//! shows is saved into it ([`autosave`], ADR 0001 #40). Devices the user wants left alone are not controlled, and zones
+//! that are switched off stay dark ([`hidden`], ADR 0001 #26, #50).
 //!
 //! `main` handles four other modes before [`run`]: one HTTPS request ([`fetch`]), the [`elevated`] helper, the start-up
 //! task's headless `--apply-at-boot` ([`boot`]) and the uninstaller's `--uninstall-cleanup` ([`cleanup`]). A command
 //! line that names one of the latter two in any other than its exact form ends at once with an error code
-//! ([`boot::malformed_mode_invocation`]), and the window never starts in session 0 ([`refuse_session_zero`]).
+//! ([`boot::malformed_mode_invocation`]), and the panel never starts in session 0 ([`refuse_session_zero`]).
 //!
-//! After the devices were found, a job looks for programs that compete for them; if RGB suites affect a visible device,
-//! the window is shown with the start dialog, also after a hidden start (ADR 0001 #31, see [`startup`]). Closing them or
-//! turning their autostart off happens only on the user's click ([`conflict_actions`]); what needs administrator
-//! rights runs in the [`elevated`] helper mode of this same executable.
+//! After the devices were found, a job looks for programs that compete for them; if a lighting suite does, the panel
+//! opens with them once, also after a hidden start (ADR 0001 #31, #50, see [`conflicts`]). Closing them or keeping them
+//! from starting with Windows happens only on the user's click ([`conflict_plan`], [`conflict_actions`]); what needs
+//! administrator rights runs in the [`elevated`] helper mode of this same executable.
 //!
 //! Release builds update themselves from GitHub releases ([`updater`], ADR 0001 #39, #41), the app's only network
 //! access. It has no telemetry, changes other software's autostart only reversibly and only on a click, and creates its
@@ -34,6 +35,7 @@ pub mod boot;
 pub mod cleanup;
 pub mod commands;
 pub mod conflict_actions;
+pub mod conflict_plan;
 pub mod conflicts;
 pub mod core;
 pub mod elevated;
@@ -43,7 +45,6 @@ pub mod logging;
 pub mod power;
 pub mod prefs;
 pub mod profiles;
-pub mod startup;
 pub mod state;
 pub mod ui;
 pub mod updater;
@@ -140,12 +141,13 @@ where
         .collect()
 }
 
-/// The window: size and smallest size as in earlier versions, checks for updates at the given pace.
+/// The panel (ADR 0001 #50): as wide as its controls need, as high as what it shows. Updates are looked for at the
+/// given pace.
 const WINDOW: window::Options = window::Options {
     title: "CaseControl",
     class: "CaseControl",
-    size: (1100.0, 720.0),
-    min: (860.0, 560.0),
+    width: 372.0,
+    most: 880.0,
     icon: 1,
     every: updater::CHECK_INTERVAL,
 };

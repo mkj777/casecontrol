@@ -3,7 +3,7 @@
 //! App side ([`run_admin_batch`]): writes the actions that need administrator rights as an [`ElevatedRequest`]
 //! (JSON, with this app's Windows session) to a new file `request-<pid>-<nanos>.json` under
 //! `%LOCALAPPDATA%\CaseControl\elevated`, starts its own executable elevated with `--elevated-actions "<file>"`
-//! (the main window owns the UAC prompt), waits for it ([`cc_conflicts::helper_timeout`], sized from the batch),
+//! (the panel owns the UAC prompt), waits for it ([`cc_conflicts::helper_timeout`], sized from the batch),
 //! reads the [`ElevatedResponse`] from the result file next to it and deletes both files. If the helper is still
 //! running at the timeout, the outcomes are reported as not known yet and the files are left for the helper;
 //! [`sweep_stale_files`] removes leftovers on a later start.
@@ -214,7 +214,7 @@ fn sweep_dir(dir: &Path, now: SystemTime, age: Duration) -> usize {
 
 /// Runs `actions` (all needing administrator rights, terminations of programs with admin work, or terminations
 /// that failed without rights) in one elevated helper invocation; `session` limits terminations to this app's
-/// Windows session and `owner` (the main window) brings the UAC prompt to the front. Shows exactly one UAC prompt.
+/// Windows session and `owner` (the panel) brings the UAC prompt to the front. Shows exactly one UAC prompt.
 /// Never fails as a whole: every problem becomes a failed (or, on timeout, not-yet-known) outcome. Called only by
 /// [`crate::world::run_as_admin`].
 pub fn run_admin_batch(

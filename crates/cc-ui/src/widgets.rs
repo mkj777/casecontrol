@@ -5,7 +5,7 @@
 
 use std::hash::Hash;
 
-use crate::geom::{Color, Rect};
+use crate::geom::Color;
 use crate::icon::Icon;
 use crate::icons;
 use crate::style::{Align, Cursor, Justify, Style};
@@ -75,7 +75,7 @@ impl<'a> Button<'a> {
         self
     }
 
-    /// 28 instead of 36 pixels high.
+    /// 26 instead of 32 pixels high.
     pub fn small(mut self) -> Self {
         self.small = true;
         self
@@ -136,25 +136,20 @@ impl<'a> Button<'a> {
         } else {
             theme::RAISED
         };
-        let edge = if hover {
-            theme::BORDER_STRONG
-        } else {
-            theme::BORDER
-        };
-        let (text, fill, line) = match self.kind {
-            Kind::Ghost if self.disabled => (theme::TEXT_DISABLED, Color::CLEAR, Color::CLEAR),
-            _ if self.disabled => (theme::TEXT_DISABLED, theme::RAISED, theme::BORDER),
-            Kind::Primary if hover && !down => (theme::ACCENT_TEXT, theme::ACCENT_HOVER, theme::ACCENT_HOVER),
-            Kind::Primary => (theme::ACCENT_TEXT, theme::ACCENT, theme::ACCENT),
-            Kind::Ghost if hover => (theme::TEXT, Color::CLEAR, Color::CLEAR),
-            Kind::Ghost => (theme::TEXT_MUTED, Color::CLEAR, Color::CLEAR),
-            Kind::Danger => (theme::DANGER, plain, if hover { theme::DANGER } else { edge }),
-            Kind::Secondary => (theme::TEXT, plain, edge),
+        let (text, fill) = match self.kind {
+            Kind::Ghost if self.disabled => (theme::TEXT_DISABLED, Color::CLEAR),
+            _ if self.disabled => (theme::TEXT_DISABLED, theme::RAISED),
+            Kind::Primary if hover && !down => (theme::ACCENT_TEXT, theme::ACCENT_HOVER),
+            Kind::Primary => (theme::ACCENT_TEXT, theme::ACCENT),
+            Kind::Ghost if hover => (theme::TEXT, Color::CLEAR),
+            Kind::Ghost => (theme::TEXT_MUTED, Color::CLEAR),
+            Kind::Danger => (theme::DANGER, plain),
+            Kind::Secondary => (theme::TEXT, plain),
         };
         let (h, pad) = if self.small {
-            (theme::CONTROL_SM, 12.0)
+            (theme::CONTROL_SM, 10.0)
         } else {
-            (theme::CONTROL, 16.0)
+            (theme::CONTROL, 14.0)
         };
         let (pad, w) = if self.square {
             (0.0, Some(h))
@@ -167,9 +162,8 @@ impl<'a> Button<'a> {
             .h(h)
             .pad2(pad, 0.0)
             .rigid()
-            .radius(RADIUS[1])
+            .radius(RADIUS[0])
             .bg(fill)
-            .border(line)
             .hit();
         if let Some(w) = w {
             style = style.w(w);
@@ -211,37 +205,6 @@ impl<'a> Button<'a> {
     }
 }
 
-/// A button of the window's own title bar: as high as the strip, with a thin icon. Returns whether it was clicked.
-/// `maximize` marks the one over which Windows offers its layouts.
-pub fn window_button(ui: &mut Ui, name: &str, icon: &'static Icon, maximize: bool) -> bool {
-    let id = ui.id(("window", icon.0));
-    let clicked = ui.clicked(id);
-    let (color, fill) = if ui.pressed(id) {
-        (theme::TEXT, theme::PRESSED)
-    } else if ui.hovered(id) {
-        (theme::TEXT, theme::HOVER)
-    } else {
-        (theme::TEXT_MUTED, Color::CLEAR)
-    };
-    let mut style = Style::row()
-        .center()
-        .size(46.0, theme::TITLEBAR)
-        .rigid()
-        .bg(fill)
-        .click()
-        .cursor(Cursor::Arrow)
-        .focus()
-        .ring_inside();
-    if maximize {
-        style = style.maximize();
-    }
-    ui.told(id, style, Access::new(Role::Button, name), |ui| {
-        ui.icon_thick(icon, ICON_SM, ICON_SM / 24.0, color);
-    });
-    ui.name_tip(id, name);
-    clicked
-}
-
 /// How an icon button shows its name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tip {
@@ -263,6 +226,8 @@ pub struct IconButton<'a> {
     help: Option<&'a str>,
     danger: bool,
     expanded: Option<bool>,
+    size: (f32, f32),
+    filled: bool,
 }
 
 impl<'a> IconButton<'a> {
@@ -278,7 +243,21 @@ impl<'a> IconButton<'a> {
             help: None,
             danger: false,
             expanded: None,
+            size: (theme::ICON_BUTTON, theme::ICON_BUTTON),
+            filled: false,
         }
+    }
+
+    /// Is seen as an area also without the pointer over it.
+    pub fn filled(mut self) -> Self {
+        self.filled = true;
+        self
+    }
+
+    /// Another size than the usual square.
+    pub fn size(mut self, w: f32, h: f32) -> Self {
+        self.size = (w, h);
+        self
     }
 
     /// A toggle that is on or off.
@@ -343,14 +322,16 @@ impl<'a> IconButton<'a> {
             theme::PRESSED
         } else if hover {
             theme::HOVER
+        } else if self.filled {
+            theme::RAISED
         } else {
             Color::CLEAR
         };
         let mut style = Style::row()
             .center()
-            .size(theme::ICON_BUTTON, theme::ICON_BUTTON)
+            .size(self.size.0, self.size.1)
             .rigid()
-            .radius(RADIUS[1])
+            .radius(RADIUS[0])
             .bg(fill)
             .hit();
         if !self.disabled {
@@ -403,49 +384,55 @@ pub struct Slide {
 /// Diameter of a slider's thumb.
 const THUMB: f32 = 16.0;
 
+/// Moves the value `now` of the box `id` with the pointer, the keyboard or a screen reader. The range is its smallest
+/// and largest value and the step between two; it lies `length` long from `start` on in the box.
+fn steer(
+    ui: &mut Ui,
+    id: Id,
+    now: f32,
+    [min, max, step]: [f32; 3],
+    (start, length): (f32, f32),
+) -> Option<Slide> {
+    let snap = |v: f32| (min + ((v - min) / step).round() * step).clamp(min, max);
+    if let Some(d) = ui.drag(id) {
+        let t = ((d.x - start) / length.max(1.0)).clamp(0.0, 1.0);
+        let value = snap(min + t * (max - min));
+        let done = d.phase == Phase::End;
+        return (done || value != now).then_some(Slide { value, done });
+    }
+    if let Some(v) = ui.asked_value(id) {
+        let value = snap(v as f32);
+        return Some(Slide { value, done: true });
+    }
+    let mut by = 0.0;
+    ui.key(id, |k, m| {
+        let far = if m.shift { 10.0 } else { 1.0 };
+        by = match k {
+            Key::Right | Key::Up => far,
+            Key::Left | Key::Down => -far,
+            Key::PageUp => 10.0,
+            Key::PageDown => -10.0,
+            Key::Home => f32::MIN,
+            Key::End => f32::MAX,
+            _ => return false,
+        };
+        true
+    });
+    (by != 0.0).then(|| Slide {
+        value: snap((now + by * step).clamp(min, max)),
+        done: true,
+    })
+}
+
 impl Slider<'_> {
     /// Adds the slider in a box of the style `style` (its width).
     pub fn show(self, ui: &mut Ui, style: Style) -> Option<Slide> {
         let id = ui.id(self.name);
+        let range = [self.min, self.max, self.step];
         let mut out = None;
         if !self.disabled {
-            let snap = |v: f32| {
-                let steps = ((v - self.min) / self.step).round();
-                (self.min + steps * self.step).clamp(self.min, self.max)
-            };
-            if let Some(d) = ui.drag(id) {
-                let w = ui.rect(id).map_or(THUMB + 1.0, |r| r.w);
-                let t = ((d.x - THUMB / 2.0) / (w - THUMB).max(1.0)).clamp(0.0, 1.0);
-                let value = snap(self.min + t * (self.max - self.min));
-                let done = d.phase == Phase::End;
-                if done || value != self.value {
-                    out = Some(Slide { value, done });
-                }
-            }
-            if let Some(v) = ui.asked_value(id) {
-                out = Some(Slide {
-                    value: snap(v as f32),
-                    done: true,
-                });
-            }
-            let mut by = 0.0;
-            ui.key(id, |k, m| {
-                let far = if m.shift { 10.0 } else { 1.0 };
-                by = match k {
-                    Key::Right | Key::Up => far,
-                    Key::Left | Key::Down => -far,
-                    Key::PageUp => 10.0,
-                    Key::PageDown => -10.0,
-                    Key::Home => f32::MIN,
-                    Key::End => f32::MAX,
-                    _ => return false,
-                };
-                true
-            });
-            if by != 0.0 {
-                let value = snap((self.value + by * self.step).clamp(self.min, self.max));
-                out = Some(Slide { value, done: true });
-            }
+            let w = ui.rect(id).map_or(THUMB + 1.0, |r| r.w);
+            out = steer(ui, id, self.value, range, (THUMB / 2.0, w - THUMB));
         }
         let value = out.map_or(self.value, |s| s.value).clamp(self.min, self.max);
         let hot = ui.hovered(id) || ui.dragging(id);
@@ -482,6 +469,72 @@ impl Slider<'_> {
     }
 }
 
+/// A brightness in percent: a bar as full as its value. All of it is the handle, and the wheel works over it.
+#[derive(Debug, Clone, Copy)]
+pub struct Dimmer<'a> {
+    /// Its name for screen readers.
+    pub name: &'a str,
+    /// The value shown.
+    pub percent: u8,
+    /// Width in logical pixels.
+    pub w: f32,
+    /// Cannot be used now.
+    pub disabled: bool,
+}
+
+/// Height of a brightness bar.
+const DIMMER: f32 = 40.0;
+/// What a notch of the wheel changes in percent.
+const DIMMER_NOTCH: f32 = 5.0;
+
+impl Dimmer<'_> {
+    /// Adds the bar.
+    pub fn show(self, ui: &mut Ui) -> Option<Slide> {
+        let id = ui.id(self.name);
+        let now = f32::from(self.percent.min(100));
+        let mut out = None;
+        if !self.disabled {
+            let notches = ui.wheel(id);
+            out = if notches == 0.0 {
+                steer(ui, id, now, [0.0, 100.0, 1.0], (0.0, self.w))
+            } else {
+                let value = (now + notches * DIMMER_NOTCH).round().clamp(0.0, 100.0);
+                Some(Slide { value, done: true })
+            };
+        }
+        let value = out.map_or(now, |s| s.value);
+        let hot = (ui.hovered(id) || ui.dragging(id)) && !self.disabled;
+        let whole = Style::row().size(self.w, DIMMER).radius(RADIUS[1]);
+        let mut style = whole.rigid().bg(theme::TROUGH).hit();
+        if self.disabled {
+            style = style.fade(0.5);
+        } else {
+            style = style.drag().focus().wheel().cursor(Cursor::Hand);
+        }
+        let access = Access::new(Role::Slider, self.name)
+            .range(value.into(), 0.0, 100.0, 1.0)
+            .disabled(self.disabled);
+        let content = |ui: &mut Ui, color: Color| {
+            let row = whole.at(0.0, 0.0).pad2(12.0, 0.0).justify(Justify::Between);
+            ui.boxed(row, |ui| {
+                ui.icon(&icons::SUN, 18.0, color);
+                ui.text(&value.to_string(), MD.tabular(), color);
+            });
+        };
+        let full = if hot { theme::ACCENT_HOVER } else { theme::ACCENT };
+        ui.told(id, style, access, |ui| {
+            content(ui, theme::TEXT_MUTED);
+            // the full part lies over it and shows the same in dark
+            let part = Style::row().size(self.w * value / 100.0, DIMMER);
+            ui.boxed(part.at(0.0, 0.0).clip(), |ui| {
+                ui.boxed(whole.at(0.0, 0.0).bg(full), |_| {});
+                content(ui, theme::ACCENT_TEXT);
+            });
+        });
+        out
+    }
+}
+
 /// A field for a whole number, with its range next to it.
 #[derive(Debug, Clone, Copy)]
 pub struct NumberField<'a> {
@@ -503,7 +556,7 @@ impl NumberField<'_> {
         let id = ui.id(self.name);
         let digits = |v: i64| v.to_string().len();
         let zero = ui.measure("0", MD);
-        let w = (digits(self.min).max(digits(self.max)) + 4) as f32 * zero;
+        let w = (digits(self.min).max(digits(self.max)) as f32 + 1.0) * zero + 16.0;
         let parse = |t: &str| t.trim().parse::<i64>().ok().map(|v| v.clamp(self.min, self.max));
         let mut step = 0;
         let mut entered = None;
@@ -539,7 +592,7 @@ impl NumberField<'_> {
         }
         let value = out.unwrap_or(self.value);
         let mut text = value.to_string();
-        ui.boxed(Style::row().gap(12.0).rigid(), |ui| {
+        ui.boxed(Style::row().gap(8.0).rigid(), |ui| {
             ui.text_field(
                 id,
                 &mut text,
@@ -548,6 +601,7 @@ impl NumberField<'_> {
                     placeholder: "",
                     w,
                     font: MD.tabular(),
+                    small: true,
                     max: 9,
                     invalid: false,
                     disabled: self.disabled,
@@ -559,16 +613,53 @@ impl NumberField<'_> {
     }
 }
 
+/// The picture of a switch.
+fn track(ui: &mut Ui, on: bool, disabled: bool) {
+    let (line, fill) = if on {
+        (theme::ACCENT, theme::ACCENT)
+    } else {
+        (theme::TEXT_DISABLED, Color::CLEAR)
+    };
+    let track = Style::row()
+        .size(36.0, 20.0)
+        .rigid()
+        .radius(ROUND)
+        .bg(fill)
+        .border(line)
+        .fade(if disabled { 0.5 } else { 1.0 });
+    ui.boxed(track, |ui| {
+        let (x, color) = if on {
+            (20.0, theme::ACCENT_TEXT)
+        } else {
+            (4.0, theme::TEXT_MUTED)
+        };
+        let knob = Style::row().at(x, 4.0).size(12.0, 12.0).radius(ROUND).bg(color);
+        ui.boxed(knob, |_| {});
+    });
+}
+
+/// A switch without a label; `name` is read by screen readers and shown when the pointer rests on it. Returns the new
+/// state.
+pub fn toggle(ui: &mut Ui, name: &str, on: bool, disabled: bool) -> Option<bool> {
+    let id = ui.id(name);
+    let flipped = !disabled && ui.clicked(id);
+    let on = on != flipped;
+    let mut style = Style::row().rigid().radius(ROUND).hit();
+    if !disabled {
+        style = style.click().focus();
+    }
+    let access = Access::new(Role::Switch, name).checked(on).disabled(disabled);
+    ui.told(id, style, access, |ui| track(ui, on, disabled));
+    ui.name_tip(id, name);
+    flipped.then_some(on)
+}
+
 /// A switch with its label on the left. The whole row can be clicked. Returns the new state.
 pub fn switch(ui: &mut Ui, label: &str, hint: &str, on: bool, disabled: bool) -> Option<bool> {
     let id = ui.id(label);
     let flipped = !disabled && ui.clicked(id);
     let on = on != flipped;
-    let mut style = Style::row()
-        .align(Align::Start)
-        .max_w(640.0)
-        .radius(RADIUS[1])
-        .hit();
+    let mut style = Style::row().gap(16.0).radius(RADIUS[0]).hit();
     if !disabled {
         style = style.click().focus();
     }
@@ -577,49 +668,29 @@ pub fn switch(ui: &mut Ui, label: &str, hint: &str, on: bool, disabled: bool) ->
         access = access.value(hint);
     }
     ui.told(id, style, access, |ui| {
-        ui.boxed(Style::col().min_w(0.0), |ui| {
-            let color = if disabled {
-                theme::TEXT_DISABLED
-            } else {
-                theme::TEXT
-            };
-            ui.text_wrap(label, MD, color);
-            if !hint.is_empty() {
-                ui.text_wrap(hint, SM, theme::TEXT_MUTED);
-            }
-        });
-        ui.boxed(Style::row().fill().min_w(24.0), |_| {});
-        let (line, fill) = if on {
-            (theme::ACCENT, theme::ACCENT)
-        } else {
-            (theme::TEXT_DISABLED, theme::RAISED)
-        };
-        let track = Style::row()
-            .size(40.0, 22.0)
-            .rigid()
-            .radius(ROUND)
-            .bg(fill)
-            .border(line)
-            .fade(if disabled { 0.5 } else { 1.0 });
-        ui.boxed(Style::row().pads(0.0, 1.0, 0.0, 0.0).rigid(), |ui| {
-            ui.boxed(track, |ui| {
-                let (x, color) = if on {
-                    (22.0, theme::ACCENT_TEXT)
-                } else {
-                    (4.0, theme::TEXT_MUTED)
-                };
-                ui.boxed(
-                    Style::row().at(x, 4.0).size(14.0, 14.0).radius(ROUND).bg(color),
-                    |_| {},
-                );
-            });
-        });
+        labels(ui, label, hint, disabled);
+        track(ui, on, disabled);
     });
     flipped.then_some(on)
 }
 
+/// What a row of settings is about, and smaller below it what there is to know. Takes the room that is left.
+pub fn labels(ui: &mut Ui, label: &str, hint: &str, disabled: bool) {
+    ui.boxed(Style::col().fill().min_w(0.0), |ui| {
+        let color = if disabled {
+            theme::TEXT_DISABLED
+        } else {
+            theme::TEXT
+        };
+        ui.text_wrap(label, MD, color);
+        if !hint.is_empty() {
+            ui.text_wrap(hint, SM, theme::TEXT_MUTED);
+        }
+    });
+}
+
 /// A box to tick. Returns the new state.
-pub fn checkbox(ui: &mut Ui, key: impl Hash, name: &str, on: bool, disabled: bool) -> Option<bool> {
+fn checkbox(ui: &mut Ui, key: impl Hash, name: &str, on: bool, disabled: bool) -> Option<bool> {
     let id = ui.id(key);
     let flipped = !disabled && ui.clicked(id);
     let on = on != flipped;
@@ -677,12 +748,11 @@ pub fn segmented(ui: &mut Ui, name: &str, options: &[&str], chosen: usize, disab
     let id = ui.id(name);
     let mut out = None;
     let style = Style::row()
-        .h(theme::CONTROL)
+        .h(theme::CONTROL_SM)
         .pad(2.0)
         .align(Align::Stretch)
-        .radius(RADIUS[1])
-        .bg(theme::RAISED)
-        .border(theme::BORDER_STRONG);
+        .radius(RADIUS[0])
+        .bg(theme::RAISED);
     ui.told(
         id,
         style,
@@ -717,8 +787,8 @@ pub fn segmented(ui: &mut Ui, name: &str, options: &[&str], chosen: usize, disab
                     .center()
                     .fill()
                     .min_w(0.0)
-                    .radius(RADIUS[1] - 3.0)
-                    .bg(if on { theme::HOVER } else { Color::CLEAR })
+                    .radius(RADIUS[0] - 2.0)
+                    .bg(if on { theme::PRESSED } else { Color::CLEAR })
                     .hit();
                 if !disabled {
                     style = style.click();
@@ -822,8 +892,8 @@ pub fn menu(
             }
             let hot = ui.focused(item) && !e.disabled;
             let mut style = Style::row()
-                .h(theme::CONTROL_SM)
-                .pad2(12.0, 0.0)
+                .h(28.0)
+                .pad2(10.0, 0.0)
                 .gap(if checks { 0.0 } else { 8.0 })
                 .radius(RADIUS[0])
                 .bg(if hot { theme::HOVER } else { Color::CLEAR })
@@ -844,7 +914,7 @@ pub fn menu(
             access.checked = e.checked;
             ui.told(item, style, access, |ui| {
                 if checks {
-                    ui.boxed(Style::row().size(32.0, ICON_SM).rigid(), |ui| {
+                    ui.boxed(Style::row().size(24.0, ICON_SM).rigid(), |ui| {
                         if e.checked == Some(true) {
                             ui.icon(&icons::CHECK, ICON_SM, theme::TEXT);
                         }
@@ -868,40 +938,30 @@ pub fn menu(
     out
 }
 
-/// A list of options behind a field with a chevron. Returns the index of a newly chosen one.
+/// A list of options behind a small button that says which one is chosen. Returns the index of a newly chosen one.
 pub fn select(
     ui: &mut Ui,
     name: &str,
     options: &[(&str, bool)],
     chosen: usize,
-    w: Option<f32>,
+    align: Align,
     disabled: bool,
 ) -> Option<usize> {
     let id = ui.id(name);
-    let widest = options.iter().map(|o| ui.measure(o.0, MD)).fold(0.0, f32::max);
-    let w = w.unwrap_or((widest + 12.0 + 8.0 + ICON_SM + 8.0 + 2.0).min(320.0));
     let toggled =
         !disabled && (ui.clicked(id) || ui.key(id, |k, _| matches!(k, Key::Down | Key::Up)).is_some());
     if toggled {
         ui.open(id, None, true);
     }
     let open = ui.is_open(id);
-    let line = if disabled {
-        theme::BORDER
-    } else if open || ui.focused(id) {
-        theme::ACCENT
-    } else if ui.hovered(id) {
-        theme::TEXT_DISABLED
-    } else {
-        theme::BORDER_STRONG
-    };
+    let hot = !disabled && (open || ui.hovered(id));
     let mut style = Style::row()
-        .size(w, theme::CONTROL)
-        .gap(8.0)
-        .pads(12.0, 0.0, 8.0, 0.0)
-        .radius(RADIUS[1])
-        .bg(if disabled { theme::SURFACE } else { theme::RAISED })
-        .border(line)
+        .h(theme::CONTROL_SM)
+        .max_w(160.0)
+        .gap(6.0)
+        .pads(10.0, 0.0, 8.0, 0.0)
+        .radius(RADIUS[0])
+        .bg(if hot { theme::HOVER } else { theme::RAISED })
         .hit();
     if !disabled {
         style = style.click().focus();
@@ -917,14 +977,7 @@ pub fn select(
         (theme::TEXT, theme::TEXT_MUTED)
     };
     ui.told(id, style, access, |ui| {
-        ui.text_in(
-            Id::NONE,
-            Style::row().fill().min_w(0.0),
-            label,
-            MD,
-            Wrap::Ellipsis,
-            text,
-        );
+        ui.text_in(Id::NONE, Style::row().min_w(0.0), label, MD, Wrap::Ellipsis, text);
         ui.icon(&icons::CHEVRON_DOWN, ICON_SM, icon);
     });
     let entries: Vec<Entry<'_>> = options
@@ -935,7 +988,7 @@ pub fn select(
             ..Entry::new(label).checked(i == chosen).disabled(*off, "")
         })
         .collect();
-    menu(ui, id, name, Place::Below(id, Align::Start, 4.0), w, &entries).filter(|i| *i != chosen)
+    menu(ui, id, name, Place::Below(id, align, 4.0), 0.0, &entries).filter(|i| *i != chosen)
 }
 
 /// The panel below the button `id`, if it is open.
@@ -958,19 +1011,27 @@ pub fn popover(ui: &mut Ui, id: Id, name: &str, align: Align, f: impl FnOnce(&mu
 
 // ---- pages ----------------------------------------------------------------------------------------------------------
 
-/// A page title.
+/// The title of a page, in the room that is left in its row.
 pub fn title(ui: &mut Ui, text: &str) {
     let access = Access::new(Role::Heading, text).level(1);
-    ui.told(Id::NONE, Style::row().min_w(0.0), access, |ui| {
-        ui.text_cut(text, theme::XL, theme::TEXT);
+    ui.told(Id::NONE, Style::row().fill().min_w(0.0), access, |ui| {
+        ui.text_cut(text, LG, theme::TEXT);
     });
 }
 
-/// A section title.
-pub fn heading(ui: &mut Ui, text: &str) {
+/// The title of a dialog or of a page without anything else.
+fn heading(ui: &mut Ui, text: &str) {
     let access = Access::new(Role::Heading, text).level(2);
     ui.told(Id::NONE, Style::col(), access, |ui| {
-        ui.text_wrap(text, LG.bold(), theme::TEXT);
+        ui.text_wrap(text, LG, theme::TEXT);
+    });
+}
+
+/// The small title of a group.
+pub fn caption(ui: &mut Ui, text: &str) {
+    let access = Access::new(Role::Heading, text).level(2);
+    ui.told(Id::NONE, Style::col(), access, |ui| {
+        ui.text_wrap(text, SM, theme::TEXT_MUTED);
     });
 }
 
@@ -1000,15 +1061,14 @@ pub fn notice_with(ui: &mut Ui, tone: Tone, text: &str, details: &[&str], f: imp
     } else {
         Role::Status
     };
-    let measure = ui.measure("0", MD) * 60.0 + 40.0;
-    let outer = Style::col().max_w(measure).radius(RADIUS[1]);
+    let outer = Style::col().radius(RADIUS[1]);
     let outer = match edge {
         Some(c) => outer.bg(c).pads(3.0 - ui.hair(1.0), 0.0, 0.0, 0.0),
         None => outer,
     };
     let inner = Style::col()
         .gap(4.0)
-        .pad2(20.0, 16.0)
+        .pad2(12.0, 10.0)
         .radius(RADIUS[1])
         .bg(theme::SURFACE)
         .border(theme::BORDER_STRONG);
@@ -1031,20 +1091,9 @@ pub fn notice_with(ui: &mut Ui, tone: Tone, text: &str, details: &[&str], f: imp
     });
 }
 
-/// A small label with a round border.
-pub fn badge(ui: &mut Ui, text: &str, color: Color, line: Color) {
-    let style = Style::row().pad2(8.0, 2.0).rigid().radius(ROUND).border(line);
-    ui.boxed(style, |ui| ui.text(text, SM, color));
-}
-
 /// Why a page is empty and, in `f`, what to do about it: a sentence or two and at most one button.
 pub fn empty_state<R>(ui: &mut Ui, title: &str, f: impl FnOnce(&mut Ui) -> R) -> R {
-    let measure = ui.measure("0", MD) * 56.0;
-    let style = Style::col()
-        .align(Align::Start)
-        .gap(16.0)
-        .max_w(measure)
-        .pad2(0.0, 56.0);
+    let style = Style::col().align(Align::Start).gap(12.0).pad2(0.0, 24.0);
     ui.boxed(style, |ui| {
         heading(ui, title);
         f(ui)
@@ -1056,7 +1105,7 @@ pub fn pairs(ui: &mut Ui, font: Font, names: &[&str], mut value: impl FnMut(&mut
     let w = names.iter().map(|n| ui.measure(n, font)).fold(0.0, f32::max);
     ui.boxed(Style::col().gap(8.0), |ui| {
         for (i, name) in names.iter().enumerate() {
-            ui.boxed(Style::row().align(Align::Start).gap(24.0), |ui| {
+            ui.boxed(Style::row().align(Align::Start).gap(16.0), |ui| {
                 let left = Style::row().w(w).rigid();
                 ui.text_in(Id::NONE, left, name, font, Wrap::No, theme::TEXT_MUTED);
                 ui.boxed(Style::col().grow().min_w(0.0), |ui| value(ui, i));
@@ -1065,20 +1114,12 @@ pub fn pairs(ui: &mut Ui, font: Font, names: &[&str], mut value: impl FnMut(&mut
     });
 }
 
-/// A row of a list with lines between the rows.
-pub fn list_row(ui: &mut Ui, first: bool, name: &str, f: impl FnOnce(&mut Ui)) {
-    let mut style = Style::row()
-        .gap(16.0)
-        .min_h(72.0)
-        .pad2(8.0, 16.0)
-        .line_bottom(theme::BORDER);
-    if first {
-        style = style.line_top(theme::BORDER);
-    }
-    ui.told(Id::NONE, style, Access::new(Role::ListItem, name), |ui| {
-        ui.text(name, LG, theme::TEXT);
-        f(ui);
-    });
+/// Room inside a dialog, at each side.
+const DIALOG_PAD: f32 = 20.0;
+
+/// Width of the content of a dialog.
+pub fn dialog_width(ui: &Ui) -> f32 {
+    theme::DIALOG.min(ui.size().0 - 32.0) - 2.0 * (DIALOG_PAD + ui.hair(1.0))
 }
 
 /// A dialog over the page: a title, what `body` adds, and buttons on the right. Returns what `actions` returns.
@@ -1094,11 +1135,11 @@ pub fn dialog<R>(
     let id = Id::NONE.with(("dialog", title));
     let dismissed = ui.dismissed(id) && !busy;
     let mut out = None;
-    let w = theme::DIALOG.min(ui.size().0 - 48.0);
+    let w = theme::DIALOG.min(ui.size().0 - 32.0);
     let style = Style::col()
         .w(w)
-        .max_h(ui.size().1 - 48.0)
-        .pad(24.0)
+        .max_h(ui.most() - 32.0)
+        .pad(DIALOG_PAD)
         .radius(RADIUS[2])
         .bg(theme::SURFACE)
         .border(theme::BORDER_STRONG)
@@ -1106,10 +1147,10 @@ pub fn dialog<R>(
         .scroll();
     ui.dialog(id, style, Access::new(role, title), |ui| {
         heading(ui, title);
-        ui.space(0.0, 16.0);
-        ui.boxed(Style::col().gap(12.0), body);
-        ui.space(0.0, 24.0);
-        out = Some(ui.boxed(Style::row().gap(12.0).justify(Justify::End), actions));
+        ui.space(0.0, 10.0);
+        ui.boxed(Style::col().gap(10.0), body);
+        ui.space(0.0, 20.0);
+        out = Some(ui.boxed(Style::row().gap(8.0).justify(Justify::End), actions));
     });
     (out, dismissed)
 }
@@ -1139,78 +1180,4 @@ pub fn confirm(
         Some((_, true)) => Some(false),
         _ => dismissed.then_some(false),
     }
-}
-
-/// A short message in the bottom right corner. Returns whether it was dismissed.
-pub fn toast(ui: &mut Ui, text: &str) -> bool {
-    let id = Id::NONE.with("toast");
-    let style = Style::row()
-        .gap(12.0)
-        .max_w(theme::DIALOG)
-        .pads(16.0, 8.0, 8.0, 8.0)
-        .radius(RADIUS[1])
-        .bg(theme::RAISED)
-        .border(theme::BORDER_STRONG)
-        .shadow()
-        .hit();
-    ui.over(
-        id,
-        Place::Corner(24.0),
-        style,
-        Some(Access::new(Role::Status, text)),
-        |ui| {
-            ui.text_in(
-                Id::NONE,
-                Style::row().grow().min_w(0.0),
-                text,
-                MD,
-                Wrap::Words,
-                theme::TEXT,
-            );
-            IconButton::new("Dismiss", &icons::X).show(ui)
-        },
-    )
-}
-
-/// Text that wraps, in which one word is a link. Returns whether that was clicked.
-pub fn text_with_link(ui: &mut Ui, text: &str, word: &str, font: Font, color: Color) -> bool {
-    let gap = ui.measure("o o", font) - ui.measure("oo", font);
-    let mut clicked = false;
-    ui.told(
-        Id::NONE,
-        Style::row().wrap().gaps(gap, 0.0),
-        Access::new(Role::Group, text),
-        |ui| {
-            for w in text.split(' ') {
-                if w == word {
-                    clicked = link(ui, w, font);
-                } else {
-                    ui.text(w, font, color);
-                }
-            }
-        },
-    );
-    clicked
-}
-
-/// A text with a line under it that can be clicked.
-pub fn link(ui: &mut Ui, label: &str, font: Font) -> bool {
-    let id = ui.id(label);
-    let clicked = ui.clicked(id);
-    let style = Style::col().click().focus().rigid().radius(RADIUS[0]);
-    ui.told(id, style, Access::new(Role::Link, label), |ui| {
-        ui.text(label, font, theme::TEXT);
-        let y = font.line() * 0.84;
-        let w = ui.measure(label, font);
-        let line = Draw::Shape(
-            Rect::new(0.0, y, w, 1.0),
-            0.0,
-            theme::TEXT,
-            0.0,
-            Color::CLEAR,
-            false,
-        );
-        ui.draw(Id::NONE, Style::row().cover(), None, vec![line]);
-    });
-    clicked
 }

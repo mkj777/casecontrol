@@ -71,6 +71,8 @@ pub enum Key {
     Forward,
     /// A letter pressed with Ctrl.
     Letter(char),
+    /// A digit from 1 to 9 pressed alone, while no text is typed.
+    Digit(u8),
 }
 
 /// Keys held down during another input.
@@ -120,27 +122,12 @@ pub enum Event {
 /// What the app asks of its window.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Command {
-    /// Minimize.
-    Minimize,
-    /// Maximize, or back to the size before.
-    ToggleMaximize,
     /// The same as Alt+F4.
     Close,
     /// Put a text on the clipboard.
     Copy(String),
     /// Show the menu of a text field (cut, copy, paste) at a point; the flag says whether something is selected.
     EditMenu(f32, f32, bool),
-}
-
-/// What part of the window a point belongs to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Region {
-    /// The page: the interface handles it.
-    Page,
-    /// Moves the window.
-    Caption,
-    /// The maximize button.
-    Maximize,
 }
 
 /// What a screen reader wants done to a box.
@@ -189,19 +176,17 @@ pub enum Place {
     Below(Id, Align, f32),
     /// At a point, moved so that it fits.
     Point(f32, f32),
-    /// In the bottom right corner with this distance.
-    Corner(f32),
 }
 
 /// A shape inside [`Ui::draw`], relative to the box.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub enum Draw {
     /// A rounded rectangle: area, radius, fill, line width, line colour, dashed.
     Shape(Rect, f32, Color, f32, Color, bool),
-    /// Saturation and brightness of a hue: area, radius, hue.
-    Shades(Rect, f32, f32),
-    /// All hues: area, radius.
-    Hues(Rect, f32),
+    /// The disc of all hues and saturations.
+    Disc(Rect),
+    /// Colours side by side: area, radius, the colours, whether they run into each other.
+    Band(Rect, f32, Rc<[Color]>, bool),
     /// The slider that fills the box, its thumb at `at` (0 to 1).
     Slider {
         /// Where the thumb is.
@@ -226,23 +211,17 @@ pub enum Role {
     Dialog,
     Group,
     Heading,
-    Image,
-    Link,
     List,
     ListItem,
     Menu,
     MenuItem,
     MenuItemRadio,
-    Navigation,
     RadioButton,
     RadioGroup,
-    Row,
     Select,
     Slider,
     Status,
     Switch,
-    Table,
-    Cell,
     TextField,
 }
 
@@ -422,8 +401,8 @@ pub(crate) struct Edit {
 pub struct Ui {
     /// Fonts and glyphs.
     pub fonts: Fonts,
-    /// The window covers the whole screen.
-    pub maximized: bool,
+    /// The page draws the line around the window itself, because Windows does not.
+    pub framed: bool,
     /// The boxes on screen.
     pub(crate) tree: Vec<Node>,
     /// Boxes over the page, in the order they are painted. The first is the page.
@@ -433,7 +412,12 @@ pub struct Ui {
     new_roots: Vec<(usize, Place)>,
     open: usize,
     scope: Id,
+    /// Width and height of the window. The height is what the page asks for.
     pub(crate) size: (f32, f32),
+    /// Greatest height of the window.
+    pub(crate) most: f32,
+    /// The height the page asked for last. While a button is held down the window keeps the one it has.
+    pub(crate) asked: f32,
     icons: Vec<(*const Icon, u32, u32, Rc<Mask>)>,
     // pointer
     pointer: Option<(f32, f32)>,
@@ -485,18 +469,20 @@ const NOTCH: f32 = 100.0;
 const BAR_GAP: f32 = 3.0;
 
 impl Ui {
-    /// An empty interface for a window of `w` x `h` logical pixels.
-    pub fn new(fonts: Fonts, w: f32, h: f32) -> Self {
+    /// An empty interface for a window `w` logical pixels wide and at most `most` high.
+    pub fn new(fonts: Fonts, w: f32, most: f32) -> Self {
         Self {
             fonts,
-            maximized: false,
+            framed: false,
             tree: Vec::new(),
             roots: Vec::new(),
             nodes: Vec::new(),
             new_roots: Vec::new(),
             open: NIL,
             scope: Id::NONE,
-            size: (w, h),
+            size: (w, 0.0),
+            most,
+            asked: 0.0,
             icons: Vec::new(),
             pointer: None,
             mods: Mods::default(),
@@ -535,6 +521,17 @@ impl Ui {
     /// Width and height of the window in logical pixels.
     pub fn size(&self) -> (f32, f32) {
         self.size
+    }
+
+    /// Width and height of the window in device pixels.
+    pub fn pixels(&self) -> (i32, i32) {
+        let px = |v: f32| (v * self.scale()).round() as i32;
+        (px(self.size.0), px(self.size.1))
+    }
+
+    /// How high the window can get, in logical pixels.
+    pub fn most(&self) -> f32 {
+        self.most
     }
 
     /// Device pixels per logical pixel.
@@ -738,11 +735,6 @@ impl Ui {
         self.again = true;
     }
 
-    /// Describes the window again after `after`, at the latest.
-    pub fn wake_in(&mut self, after: Duration) {
-        self.wake_at(self.now + after);
-    }
-
     /// Describes the window again at `at`, at the latest.
     pub fn wake_at(&mut self, at: Instant) {
         self.wake = Some(self.wake.map_or(at, |w| w.min(at)));
@@ -818,7 +810,7 @@ impl Ui {
     }
 
     /// Whether a text field has the focus.
-    pub(crate) fn is_typing(&self) -> bool {
+    pub fn is_typing(&self) -> bool {
         self.edit.is_some()
     }
 
@@ -879,13 +871,20 @@ impl Ui {
         Some(text)
     }
 
-    /// Notches the wheel moved over the box while it had the focus.
+    /// Notches the wheel moved over the box: a text field only takes them while it has the focus.
     pub fn wheel(&mut self, id: Id) -> f32 {
-        if self.focus != Some(id) || !self.hover.contains(&id) || self.pending.wheel == 0.0 {
+        if !self.takes_wheel(id) || self.pending.wheel == 0.0 {
             return 0.0;
         }
         self.again = true;
         std::mem::take(&mut self.pending.wheel)
+    }
+
+    fn takes_wheel(&self, id: Id) -> bool {
+        self.hover.contains(&id)
+            && self.node(id).is_some_and(|n| {
+                n.style.has(flag::WHEEL) || (n.style.has(flag::EDIT) && self.focus == Some(id))
+            })
     }
 
     /// The pointer on a box with [`Style::drag`].
@@ -978,7 +977,7 @@ impl Ui {
     /// Adds a dialog over the page. While it is there, nothing else can be used.
     pub fn dialog(&mut self, id: Id, style: Style, access: Access, f: impl FnOnce(&mut Self)) {
         self.modal_seen = Some(id);
-        let backdrop = Style::row().center().pad(24.0).bg(theme::BACKDROP).hit();
+        let backdrop = Style::row().center().pad(16.0).bg(theme::BACKDROP).hit();
         self.over(id.with("backdrop"), Place::Window, backdrop, None, |ui| {
             ui.told(id, style.hit(), access, f);
         });
@@ -1033,26 +1032,6 @@ impl Ui {
         }
         let mut cursors = self.chain().into_iter().map(|i| self.tree[i].style.cursor);
         cursors.find(|c| *c != Cursor::Arrow).unwrap_or_default()
-    }
-
-    /// What part of the window a point belongs to.
-    pub fn region(&self, x: f32, y: f32) -> Region {
-        let mut roots = self.roots.iter().rev();
-        let mut hit = roots.find_map(|&(root, _)| self.hit(root, x, y));
-        // the window can also be moved while a dialog is open
-        let backdrop = self.modal.map(|m| m.with("backdrop"));
-        if hit.is_some_and(|i| Some(self.tree[i].id) == backdrop)
-            && let Some(&(page, _)) = self.roots.first()
-        {
-            hit = self
-                .hit(page, x, y)
-                .filter(|&i| self.tree[i].style.has(flag::CAPTION));
-        }
-        match hit.map(|i| self.tree[i].style) {
-            Some(s) if s.has(flag::MAXIMIZE) => Region::Maximize,
-            Some(s) if s.has(flag::CAPTION) => Region::Caption,
-            _ => Region::Page,
-        }
     }
 
     /// Whether a mouse button is held down on something.
@@ -1145,10 +1124,22 @@ impl Ui {
         changed
     }
 
-    /// Changes the size of the window.
-    pub fn resize(&mut self, app: &mut dyn View, w: f32, h: f32) {
-        if self.size != (w, h) {
-            self.size = (w, h);
+    /// The window is about to go: a drag ends where it is, and a field is left with what was typed in it.
+    pub fn finish(&mut self, app: &mut dyn View) {
+        let typing = self.edit.is_some();
+        if typing {
+            self.move_focus(None);
+        }
+        if self.let_go() || typing {
+            self.now = Instant::now();
+            self.describe(app);
+        }
+    }
+
+    /// Changes the width of the window and how high it may get, and describes it.
+    pub fn resize(&mut self, app: &mut dyn View, w: f32, most: f32) {
+        if (self.size.0, self.most) != (w, most) {
+            (self.size.0, self.most) = (w, most);
             if self.popup.is_some_and(|p| p.menu) {
                 self.close();
             }
@@ -1209,12 +1200,7 @@ impl Ui {
                 self.pointer = Some((x, y));
                 self.find_hover();
                 self.tip_off = None;
-                let field = self
-                    .focus
-                    .filter(|f| self.hover.contains(f))
-                    .and_then(|f| self.node(f))
-                    .is_some_and(|n| n.style.has(flag::EDIT));
-                if field {
+                if self.hover.iter().any(|id| self.takes_wheel(*id)) {
                     self.pending.wheel += notches;
                     return true;
                 }
@@ -1359,6 +1345,9 @@ impl Ui {
         );
         self.tip_off = None;
         self.spent = false;
+        if matches!(key, Key::Digit(_)) && self.is_typing() {
+            return;
+        }
         if key == Key::Escape && self.popup.is_some() {
             self.close();
             return;
@@ -1673,7 +1662,10 @@ impl Ui {
             if let Some(p) = &mut self.popup {
                 p.seen = false;
             }
-            let root = Style::col().size(self.size.0, self.size.1).bg(theme::BG);
+            let mut root = Style::col().w(self.size.0).bg(theme::BG);
+            if self.framed {
+                root = root.border(theme::BORDER);
+            }
             let i = self.push(Id::NONE, root, Content::None, NIL);
             self.new_roots.push((i, Place::Window));
             let seen = self.pending.left;
@@ -1722,6 +1714,8 @@ impl Ui {
         }
         if self.pending.released {
             self.press = None;
+            // now the window may get the height it was kept from
+            self.again |= self.asked != self.size.1;
         }
         // what the focus left behind is for the next pass, unless this one has seen it
         let (left, left_text) = (self.pending.left.take(), self.pending.left_text.take());
@@ -1756,9 +1750,9 @@ impl Ui {
         };
         let style = Style::col()
             .max_w(theme::TOOLTIP)
-            .pad2(12.0, 8.0)
-            .radius(theme::RADIUS[1])
-            .bg(theme::RAISED)
+            .pad2(10.0, 6.0)
+            .radius(theme::RADIUS[0])
+            .bg(theme::SURFACE)
             .border(theme::BORDER_STRONG)
             .shadow();
         self.over(Id::NONE, Place::Below(id, align, 8.0), style, None, |ui| {

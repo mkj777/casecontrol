@@ -1,4 +1,4 @@
-//! A walk through every page over the sample devices, without a window.
+//! A walk through every view over the sample devices, without a window.
 //!
 //! With `CASECONTROL_PICTURES=<folder>` it leaves a picture of every stop there, as BMP files; that is how the pictures
 //! for a pull request are made (`.claude/skills/verify/SKILL.md`). `CASECONTROL_SCALE` sets the scale of the screen; 1.25
@@ -13,9 +13,6 @@ use super::App;
 use super::tests::app;
 use crate::commands;
 
-/// The usual size of the window.
-const SIZE: (f32, f32) = (1100.0, 720.0);
-
 struct Tour {
     stage: Stage<App>,
     folder: Option<PathBuf>,
@@ -25,12 +22,12 @@ impl Tour {
     fn new(app: App) -> Self {
         let scale = std::env::var("CASECONTROL_SCALE").map_or(1.25, |s| s.parse().expect("a number"));
         Self {
-            stage: Stage::new(app, SIZE.0, SIZE.1, scale),
+            stage: Stage::new(app, crate::WINDOW.width, crate::WINDOW.most, scale),
             folder: std::env::var_os("CASECONTROL_PICTURES").map(PathBuf::from),
         }
     }
 
-    /// Clicks what is called `name`. In a menu or on a page the same: what is on top is found first.
+    /// Clicks what is called `name`. In a menu or in a view the same: what is on top is found first.
     fn click(&mut self, name: &str) -> &mut Self {
         self.stage.click(name);
         self
@@ -38,7 +35,7 @@ impl Tour {
 
     /// Moves the pointer to where nothing is.
     fn away(&mut self) -> &mut Self {
-        self.stage.send(Event::Move(600.0, 5.0, Mods::default()));
+        self.stage.send(Event::Move(3.0, 3.0, Mods::default()));
         self
     }
 
@@ -58,21 +55,21 @@ impl Tour {
         panic!("Tab never reaches {name:?}");
     }
 
-    /// Takes a picture in a window of the usual width and `h` high.
-    fn picture(&mut self, name: &str, h: f32) -> &mut Self {
-        self.picture_of(name, SIZE.0, h)
-    }
-
-    /// Takes a picture in a window of `w` x `h`.
-    fn picture_of(&mut self, name: &str, w: f32, h: f32) -> &mut Self {
-        self.stage.resize(w, h);
+    fn picture(&mut self, name: &str) -> &mut Self {
         self.stage.refresh();
         let picture = self.stage.picture();
         if let Some(folder) = &self.folder {
             std::fs::create_dir_all(folder).expect("the folder for the pictures");
             std::fs::write(folder.join(format!("{name}.bmp")), picture).expect("a picture");
         }
-        self.stage.resize(SIZE.0, SIZE.1);
+        self
+    }
+
+    /// A picture on a screen with less room.
+    fn picture_in(&mut self, name: &str, most: f32) -> &mut Self {
+        self.stage.resize(crate::WINDOW.width, most);
+        self.picture(name);
+        self.stage.resize(crate::WINDOW.width, crate::WINDOW.most);
         self
     }
 
@@ -98,193 +95,211 @@ impl Tour {
 }
 
 #[test]
-fn the_lighting_page_and_its_menus() {
+fn everything_at_once_and_one_device() {
     let mut t = Tour::new(app());
-    t.away()
-        .picture("lighting", 720.0)
-        .picture("lighting-tall", 1300.0);
-    t.has("Found but not started").has("Logitech");
-    t.click("Profile: Evening")
-        .picture("profile-menu", 720.0)
-        .has("Movie night")
-        .escape();
-    t.click("Fallback colour")
-        .picture("fallback-popover", 720.0)
-        .escape();
-    t.stage.hover("Help");
-    t.picture("help-tooltip", 720.0).away();
-
-    t.stage.right_click("G502 LIGHTSPEED");
-    t.picture("device-context-menu", 720.0)
-        .click("Hide device")
-        .away();
-    t.picture("toast-or-hidden", 720.0)
-        .has("Device released")
-        .lacks("G502 LIGHTSPEED");
-    t.click("Show hidden")
+    t.away().picture("home").picture_in("home-tight", 500.0);
+    t.has("Everything").has("1 not started").lacks("Logitech");
+    t.click("1 not started")
         .away()
-        .picture("lighting-hidden", 1300.0)
-        .has("G502 LIGHTSPEED");
-    t.stage.right_click("G502 LIGHTSPEED");
-    t.click("Unhide device")
-        .click("Show hidden")
-        .has("G502 LIGHTSPEED");
+        .picture("home-unfolded")
+        .has("Logitech")
+        .has("Device did not answer")
+        .click("1 not started");
 
-    t.click("Take over all")
-        .has("Release all")
-        .click("Release all")
-        .has("Take over all");
-    t.has("5 devices released").away().picture("released", 1300.0);
-    // the smallest window, and a wide one
-    t.picture_of("lighting-small", 860.0, 560.0)
-        .picture_of("lighting-wide", 2048.0, 1100.0);
+    t.click("Effect").picture("effects").has("Breathing").escape();
+    t.click("Red").away().picture("home-red").has("Undo");
+    t.click("Undo").away().lacks("Undo");
+    t.stage.hover("Single LEDs of Keyboard");
+    t.picture("home-hover").away();
+
+    t.click("Keyboard").away().picture("home-keyboard");
+    t.click("Mainboard").away().picture("home-board");
+    t.click("Graphics card").away().picture("home-gpu");
+    t.click("Mouse on").away().picture("home-mouse-off");
+    t.click("Mouse on");
 }
 
 #[test]
-fn the_keyboard_opens_menus_and_pages() {
+fn a_device_is_left_alone_and_taken_back() {
     let mut t = Tour::new(app());
-    t.tab_to("G502 LIGHTSPEED").stage.key(Key::Menu);
-    t.has("Hide device").stage.key(Key::Escape);
-    t.lacks("Hide device");
-    assert_eq!(t.stage.focus(), Some("G502 LIGHTSPEED"));
+    t.stage.right_click("Mouse");
+    t.picture("device-menu")
+        .click("Leave this device alone")
+        .away()
+        .picture("left-alone")
+        .has("Mouse");
+    // it stays in place until the panel is opened again
+    t.lacks("1 left alone, 1 not started");
+    t.stage.app.stay.clear();
+    t.stage.refresh();
+    t.lacks("Mouse")
+        .click("1 left alone, 1 not started")
+        .away()
+        .picture("left-alone-unfolded")
+        .has("Mouse");
+    t.click("Mouse on").has("1 not started").has("Mouse");
+
+    t.stage.right_click("Everything");
+    t.click("Release all devices").away().picture("released");
+    t.click("Everything on").away().picture("taken-over");
+}
+
+#[test]
+fn the_keyboard_reaches_everything() {
+    let mut t = Tour::new(app());
+    t.tab_to("Mouse").stage.key(Key::Menu);
+    t.has("Leave this device alone").stage.key(Key::Escape);
+    t.lacks("Leave this device alone");
+    assert_eq!(t.stage.focus(), Some("Mouse"));
     t.stage.key(Key::Enter);
-    t.has("Whole device").stage.key(Key::Back);
-    t.lacks("Whole device").stage.key(Key::Forward);
-    t.has("Whole device");
+    assert!(t.stage.app.chosen.is_some());
+    t.tab_to("Single LEDs of Mouse").stage.key(Key::Enter);
+    t.has("Device info").stage.key(Key::Back);
+    t.lacks("Device info");
+
+    t.stage.key(Key::Digit(3));
+    assert_eq!(t.stage.app.profiles.active.as_deref(), Some("Movie night"));
+    t.stage.key(Key::Digit(9));
+    assert_eq!(t.stage.app.profiles.active.as_deref(), Some("Movie night"));
+    t.click("Everything").click("Green").has("Undo");
+    t.stage.key_with(Key::Letter('z'), false, true);
+    t.lacks("Undo");
 
     // a dialog has to be answered first
-    t.click("Lighting").click("Profile: Evening").click("Rename");
-    t.stage.key(Key::Back);
-    t.has("Rename profile").escape().has("Rescan");
+    t.stage.right_click("Movie night");
+    t.click("Rename").stage.key(Key::Digit(1));
+    assert_eq!(t.stage.app.profiles.active.as_deref(), Some("Movie night"));
+    t.has("Rename profile").escape().lacks("Rename profile");
 }
 
 #[test]
-fn a_keyboard_a_board_and_a_graphics_card() {
+fn single_leds_of_a_keyboard_a_board_and_a_graphics_card() {
     let mut t = Tour::new(app());
-    t.click("Wooting 60HE")
+    t.click("Single LEDs of Keyboard")
         .away()
-        .picture("dev-keyboard", 900.0)
-        .has("Whole device");
-    let key = t.stage.place("Keyboard").expect("the zone");
-    // the second key of the second row
-    let at = (key.x + 60.0, key.y + 36.0 + 60.0);
-    t.stage.click_at(at.0, at.1, cc_ui::ui::Button::Left);
-    t.away().picture("dev-keyboard-one", 900.0).has("1 LED selected");
-    t.stage.send(Event::Move(at.0 + 40.0, at.1, Mods::default()));
-    t.picture("dev-key-tooltip", 720.0).away();
-    t.click("Custom colour")
-        .away()
-        .picture("dev-picker", 900.0)
-        .click("Select all")
-        .has("67 LEDs selected");
-    t.click("Lighting").lacks("Whole device");
+        .picture("leds-keyboard")
+        .has("Click or drag to pick single LEDs");
+    // a key of the row above the line about the selection
+    let line = t
+        .stage
+        .place("Click or drag to pick single LEDs")
+        .expect("the line");
+    t.stage
+        .click_at(line.x + 90.0, line.y - 50.0, cc_ui::ui::Button::Left);
+    t.away().picture("leds-keyboard-one").has("1 of 67 LEDs");
+    t.click("Whole device").has("Click or drag to pick single LEDs");
+    t.stage.key(Key::Back);
 
-    t.click("MSI MPG X670E CARBON WIFI")
-        .away()
-        .picture("dev-board", 1100.0)
-        .has("LED count");
+    t.click("Single LEDs of Mainboard").away().picture("leds-board");
     t.click("Device info")
-        .picture("dev-info", 720.0)
+        .picture("device-info")
         .has("Firmware")
         .escape();
-    t.click("More actions")
-        .picture("dev-actions", 720.0)
+    t.click("More")
+        .picture("device-more")
         .click("Save to device")
         .has("Save to device?");
-    t.picture("dev-save-dialog", 720.0)
-        .escape()
-        .lacks("Save to device?");
-    t.click("Lighting")
-        .click("NVIDIA GeForce RTX 4080")
+    t.picture("save-dialog").escape().lacks("Save to device?");
+    t.click("Back").click("Single LEDs of Graphics card");
+    t.away().picture("leds-gpu").click("Back");
+    t.click("Single LEDs of Speakers").away().picture("leds-speakers");
+    t.click("Back")
+        .click("Single LEDs of Mouse")
         .away()
-        .picture("dev-gpu", 900.0);
-    t.lacks("Whole device");
+        .picture("leds-mouse");
 }
 
 #[test]
-fn a_profile_with_hardware_modes_and_the_dialogs_about_profiles() {
+fn profiles_and_effects() {
     let mut t = Tour::new(app());
-    t.click("Profile: Evening")
-        .click("Movie night")
-        .has("Profile: Movie night");
-    t.away().picture("lighting-movie", 1300.0);
-    t.click("MSI MPG X670E CARBON WIFI")
+    t.click("Movie night").away().picture("home-movie").has("Mixed");
+    t.click("Mainboard")
         .away()
-        .picture("dev-board-breathing", 1100.0)
-        .has("Breathing");
-    t.click("Lighting")
-        .click("G560 Gaming Speaker")
+        .picture("home-breathing")
+        .has("Speed")
+        .click("Single LEDs of Mainboard")
         .away()
-        .picture("dev-speakers-wave", 900.0);
-    t.has("Color Wave").has("Direction").click("Lighting");
+        .picture("leds-breathing");
+    t.click("Back")
+        .click("Speakers")
+        .away()
+        .picture("home-wave")
+        .has("Direction");
 
-    t.click("Profile: Movie night")
-        .click("Rename")
-        .picture("rename-dialog", 720.0)
-        .escape();
-    t.click("Profile: Movie night")
+    t.click("Movie night").picture("profile-menu").click("Rename");
+    t.picture("rename-dialog").escape();
+    t.click("Movie night")
         .click("Delete")
-        .picture("delete-dialog", 720.0)
+        .picture("delete-dialog")
         .has("Delete profile?");
-    t.escape().lacks("Delete profile?").has("Profile: Movie night");
+    t.escape().lacks("Delete profile?").has("Movie night");
+    t.click("New profile")
+        .away()
+        .picture("profile-new")
+        .has("Profile 1");
 }
 
 #[test]
-fn the_conflicts_and_ending_a_program() {
-    let mut t = Tour::new(app());
-    t.click("Conflicts").away().picture("conflicts", 1000.0);
-    for group in ["High", "Medium", "Info", "Not running"] {
-        t.has(group);
-    }
-    t.click("Show details")
-        .away()
-        .picture("conflicts-open", 1300.0)
-        .has("Starts with Windows");
-    t.click("Hide details")
-        .click("More actions")
-        .picture("conflicts-actions", 720.0)
-        .escape();
-    t.stage.hover("End process SignalRgb.exe");
-    t.picture("conflicts-hover", 720.0)
-        .click("End process SignalRgb.exe")
-        .has("End process?");
-    t.away()
-        .picture("conflicts-confirm", 720.0)
-        .click("End process")
-        .lacks("End process?");
-    t.has("Ended SignalRgb.exe")
-        .away()
-        .picture("conflicts-done", 1000.0);
-}
-
-#[test]
-fn the_settings_and_the_dialog_at_the_start() {
-    let mut t = Tour::new(app());
-    t.click("Settings")
-        .away()
-        .picture("settings", 1300.0)
-        .has("Start with Windows")
-        .has("About");
-
+fn programs_that_interfere() {
     let mut app = app();
     for entry in ["signalrgb", "openrgb"] {
         commands::set_dont_ask(&app.core.state, entry, false).expect("a setting");
     }
     app.devices_found();
     let mut t = Tour::new(app);
-    t.has("Close other RGB programs?")
+    // a start at which programs interfere opens the view by itself
+    t.has("Programs that interfere").has("Not now");
+    t.away().picture("programs");
+    t.click("SignalRGB")
         .away()
-        .picture("startup-dialog", 720.0);
-    // with nothing ticked there is nothing to do
-    let ticks = ["Close now", "Turn off autostart"];
-    while t.stage.key(Key::Tab).focus() != Some("Not now") {
-        if t.stage.focus().is_some_and(|f| ticks.contains(&f)) {
-            t.stage.key(Key::Space);
-        }
+        .picture("programs-open")
+        .has("Start with Windows")
+        .click("SignalRGB");
+    t.click("Close")
+        .picture("programs-close")
+        .has("Keep it from starting with Windows")
+        .escape();
+    t.click("Close all and keep them off")
+        .away()
+        .picture("programs-done");
+    t.lacks("Not now").click("Back").away().picture("home-after");
+}
+
+#[test]
+fn a_suite_that_was_only_closed_comes_back() {
+    let mut app = app();
+    for (entry, quiet) in [("signalrgb", false), ("logitech_g_hub", true)] {
+        commands::set_dont_ask(&app.core.state, entry, quiet).expect("a setting");
     }
-    t.click("Proceed").has("Close other RGB programs?");
-    t.click(ticks[0])
-        .click("Proceed")
-        .has("Done. The programs are closed as chosen.");
-    t.click("Done").lacks("Other RGB programs");
+    app.devices_found();
+    let mut t = Tour::new(app);
+    t.has("Close it and keep it off").click("Close");
+    t.click("Keep it from starting with Windows").click("Close");
+    t.away()
+        .has("Closed SignalRGB.")
+        .has("Keep it off")
+        .picture("programs-later");
+    t.click("Back").has("SignalRGB starts with Windows");
+    t.click("SignalRGB starts with Windows")
+        .click("Keep it off")
+        .has("SignalRGB no longer starts with Windows.");
+    t.click("Back").lacks("SignalRGB starts with Windows");
+}
+
+#[test]
+fn the_settings() {
+    let mut t = Tour::new(app());
+    t.click("Settings")
+        .away()
+        .picture("settings")
+        .has("Start with Windows");
+    t.click("Advanced")
+        .away()
+        .picture("settings-advanced")
+        .has("Frame rate");
+    t.click("Advanced")
+        .click("Colour for new devices")
+        .picture("settings-colour");
+    t.escape().has("Settings").escape().lacks("Settings and more");
+    assert_eq!(t.stage.app.page, super::Page::Home);
 }

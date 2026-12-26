@@ -1,13 +1,13 @@
-//! Picking a colour: the quick colours, and a free picker that folds out below them (ADR 0001 #20, #37).
+//! Picking a colour: a disc of all hues with the quick colours beside it, and the colour as text (ADR 0001 #20, #50).
 
 use std::hash::Hash;
 
 use cc_core::Rgb;
 use cc_ui::field::FieldLook;
 use cc_ui::geom::{Color, Rect};
-use cc_ui::icons;
-use cc_ui::style::{Align, Cursor, Style};
-use cc_ui::theme::{self, ICON, MD, RADIUS, ROUND, SM};
+use cc_ui::scene::DISC_FULL;
+use cc_ui::style::{Align, Cursor, Justify, Style};
+use cc_ui::theme::{self, ROUND, SM};
 use cc_ui::ui::{Access, Draw, Id, Key, Phase, Role, Ui};
 use cc_ui::widgets::popover;
 
@@ -17,262 +17,251 @@ use super::color::{Hsv, SWATCHES, paint, parse_hex};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Picked {
     pub color: Rgb,
+    /// It comes from the disc, which says nothing about how bright it is.
+    pub hue: bool,
     pub done: bool,
 }
 
-/// Height of the free picker's area.
-const AREA: f32 = 200.0;
-/// Its widest width.
-const WIDEST: f32 = 420.0;
-/// Side of the thumbs.
-const THUMB: f32 = 16.0;
-/// The largest hue; 360 would be 0 again.
-const HUE_MAX: f32 = 359.9;
+impl Picked {
+    /// A colour that was chosen as it is.
+    pub fn exact(color: Rgb) -> Self {
+        Self {
+            color,
+            hue: false,
+            done: true,
+        }
+    }
+}
+
+/// Diameter of the disc.
+const DISC: f32 = 180.0;
+/// How far from the middle a pure colour is.
+const REACH: f32 = DISC / 2.0 * DISC_FULL;
+/// Diameter of the mark on the disc, and of the marks if there are several colours.
+const MARK: f32 = 20.0;
+const DOT: f32 = 10.0;
+/// Diameter of the quick colours, and how far around them a click still counts.
+pub const QUICK: f32 = 18.0;
+const AROUND: f32 = 4.0;
+/// What the disc is dimmed to where only white is possible.
+const ONLY_WHITE: f32 = 0.15;
 
 /// The state of a picker that is not the colour itself.
 #[derive(Debug, Default)]
 pub struct Picker {
-    /// The free picker is folded out.
-    open: bool,
-    /// Where its thumbs stand. The hue survives greys and black.
+    /// Where the mark stands. The hue survives white.
     at: Option<Hsv>,
 }
 
 impl Picker {
-    /// Adds a picker that stands on `color`, `w` wide.
-    pub fn show(&mut self, ui: &mut Ui, w: f32, color: Rgb, disabled: bool) -> Option<Picked> {
+    /// Adds a picker `w` wide that stands on `colors`. A picked colour is as bright as possible. `only_white`: the
+    /// lamps have no colour.
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        w: f32,
+        colors: &[Rgb],
+        only_white: bool,
+        disabled: bool,
+    ) -> Option<Picked> {
         let mut out = None;
-        let fade = if disabled { 0.5 } else { 1.0 };
-        ui.boxed(Style::col().gap(20.0).fade(fade), |ui| {
-            let access = Access::new(Role::Group, "Colours");
-            ui.told(Id::NONE, Style::row().wrap().gaps(12.0, 12.0), access, |ui| {
-                for (name, c) in SWATCHES {
-                    if swatch(ui, name, name, c, ROUND, c == color, disabled) {
-                        out = Some(Picked { color: c, done: true });
-                    }
-                }
-                self.toggle(ui, disabled);
-            });
-            if self.open {
-                let style = Style::col().gap(16.0).max_w(WIDEST);
+        let access = Access::new(Role::Group, "Colours");
+        let row = Style::row().w(w).align(Align::Stretch).justify(Justify::Between);
+        ui.told(Id::NONE, row, access, |ui| {
+            let (left, right) = SWATCHES.split_at(SWATCHES.len() / 2);
+            let mut column = |ui: &mut Ui, some: &[(&str, Rgb)]| {
+                let style = Style::col().rigid().justify(Justify::Between).pad(-AROUND);
                 ui.boxed(style, |ui| {
-                    let free = self.free(ui, w.min(WIDEST), color, disabled);
-                    out = out.or(free);
+                    for (name, c) in some {
+                        let off = disabled || (only_white && !matches!(*c, Rgb::WHITE | Rgb::BLACK));
+                        if swatch(ui, name, name, *c, QUICK, colors == [*c], off) {
+                            out = Some(Picked::exact(*c));
+                        }
+                    }
                 });
-            }
+            };
+            column(ui, left);
+            let picked = self.disc(ui, colors, only_white, disabled);
+            column(ui, right);
+            out = out.or(picked);
         });
         out
     }
 
-    /// The last circle: folds the free picker out and in. It takes no colour from the screen.
-    fn toggle(&mut self, ui: &mut Ui, disabled: bool) {
-        const NAME: &str = "Custom colour";
+    fn disc(&mut self, ui: &mut Ui, colors: &[Rgb], only_white: bool, disabled: bool) -> Option<Picked> {
+        const NAME: &str = "Hue and saturation";
+        let off = only_white || disabled;
+        let now = colors.first().map(|c| Hsv::from(*c));
+        let mut at = match (self.at, now) {
+            (Some(at), Some(now)) if now.s == 0.0 => Hsv { h: at.h, ..now },
+            (_, now) => now.unwrap_or(Hsv {
+                h: 0.0,
+                s: 0.0,
+                v: 1.0,
+            }),
+        };
         let id = ui.id(NAME);
-        if !disabled && ui.clicked(id) {
-            self.open = !self.open;
-        }
-        let hover = ui.hovered(id) && !disabled;
-        let (icon, fill) = match (self.open, hover) {
-            (true, _) => (theme::TEXT, theme::PRESSED),
-            (false, true) => (theme::TEXT, theme::HOVER),
-            (false, false) => (theme::TEXT_MUTED, theme::RAISED),
-        };
-        let line = if self.open || hover {
-            theme::TEXT_MUTED
-        } else {
-            theme::BORDER_STRONG
-        };
-        let mut style = Style::row()
-            .center()
-            .size(theme::CONTROL, theme::CONTROL)
-            .rigid()
-            .radius(ROUND)
-            .bg(fill)
-            .border(line)
-            .hit();
-        if !disabled {
-            style = style.click().focus();
-        }
-        let access = Access::new(Role::Button, NAME)
-            .checked(self.open)
-            .disabled(disabled);
-        ui.told(id, style, access, |ui| ui.icon(&icons::PIPETTE, ICON, icon));
-        ui.name_tip(id, NAME);
-    }
-
-    fn free(&mut self, ui: &mut Ui, w: f32, color: Rgb, disabled: bool) -> Option<Picked> {
-        let mut at = match self.at {
-            Some(at) if Rgb::from(at) == color => at,
-            before => {
-                let now = Hsv::from(color);
-                let grey = now.s == 0.0 || now.v == 0.0;
-                let h = before.filter(|_| grey).map_or(now.h, |b| b.h);
-                Hsv { h, ..now }
-            }
-        };
         let mut done = None;
-        let unit = |v: f32, of: f32| (v / of.max(1.0)).clamp(0.0, 1.0);
-
-        // saturation to the right, value to the top
-        let id = ui.id("Saturation and brightness");
-        if let Some(d) = ui.drag(id).filter(|_| !disabled) {
-            (at.s, at.v) = (unit(d.x, w), 1.0 - unit(d.y, AREA));
+        if let Some(d) = ui.drag(id).filter(|_| !off) {
+            let (x, y) = (d.x - DISC / 2.0, DISC / 2.0 - d.y);
+            let s = x.hypot(y) / REACH;
+            at = Hsv {
+                h: y.atan2(x).to_degrees().rem_euclid(360.0),
+                // the middle is white without a steady hand
+                s: if s < 0.05 { 0.0 } else { s.min(1.0) },
+                v: 1.0,
+            };
             done = Some(d.phase == Phase::End);
         }
-        let step = |shift: bool| if shift { 0.1 } else { 0.02 };
         ui.key(id, |k, m| {
-            let by = step(m.shift);
+            let by = if m.shift { 5.0 } else { 1.0 };
             match k {
-                _ if disabled => return false,
-                Key::Left => at.s = (at.s - by).max(0.0),
-                Key::Right => at.s = (at.s + by).min(1.0),
-                Key::Up => at.v = (at.v + by).min(1.0),
-                Key::Down => at.v = (at.v - by).max(0.0),
+                _ if off => return false,
+                Key::Left => at.h = (at.h + 2.0 * by).rem_euclid(360.0),
+                Key::Right => at.h = (at.h - 2.0 * by).rem_euclid(360.0),
+                Key::Up => at.s = step(at.s, 0.02 * by),
+                Key::Down => at.s = step(at.s, -0.02 * by),
                 _ => return false,
             }
-            done = Some(true);
-            true
-        });
-        let hue = ui.id("Hue");
-        if let Some(d) = ui.drag(hue).filter(|_| !disabled) {
-            at.h = (unit(d.x, w) * 360.0).min(HUE_MAX);
-            done = Some(d.phase == Phase::End);
-        }
-        ui.key(hue, |k, m| {
-            let by = step(m.shift) * 360.0;
-            match k {
-                _ if disabled => return false,
-                Key::Left => at.h = (at.h - by).max(0.0),
-                Key::Right => at.h = (at.h + by).min(HUE_MAX),
-                _ => return false,
-            }
+            at.v = 1.0;
             done = Some(true);
             true
         });
         self.at = Some(at);
-        let mut out = done.map(|done| Picked {
+        let out = done.map(|done| Picked {
             color: at.into(),
+            hue: true,
             done,
         });
 
-        let percent = |v: f32| (v * 100.0).round();
-        let value = format!("saturation {}%, brightness {}%", percent(at.s), percent(at.v));
-        let grip = |ui: &mut Ui, id, h: f32, radius: f32, cursor, access, shapes| {
-            let mut style = Style::row().size(w, h).radius(radius).cursor(cursor).hit();
-            if !disabled {
-                style = style.drag().focus();
+        let mut shapes = vec![Draw::Disc(Rect::new(0.0, 0.0, DISC, DISC))];
+        if !only_white {
+            match (out, colors) {
+                (Some(_), _) => mark(&mut shapes, at, MARK),
+                (None, [one]) if *one != Rgb::BLACK => mark(&mut shapes, at, MARK),
+                (None, some) => {
+                    let mut there: Vec<(f32, f32)> = Vec::new();
+                    for c in some.iter().filter(|c| **c != Rgb::BLACK) {
+                        let hsv = Hsv::from(*c);
+                        let (x, y) = place(hsv);
+                        // marks do not cover each other
+                        if there.iter().all(|t| (t.0 - x).hypot(t.1 - y) >= DOT) {
+                            there.push((x, y));
+                            mark(&mut shapes, hsv, DOT);
+                        }
+                    }
+                }
             }
+        }
+        let mut style = Style::row().size(DISC, DISC).rigid().radius(ROUND).hit();
+        if off {
+            style = style.fade(if only_white { ONLY_WHITE } else { 0.5 });
+        } else {
+            style = style.drag().focus().cursor(Cursor::Cross);
+        }
+        let value = format!("hue {}°, saturation {}%", at.h.round(), (at.s * 100.0).round());
+        let access = Access::new(Role::Slider, NAME).value(value).disabled(off);
+        ui.boxed(Style::row().size(DISC, DISC).rigid(), |ui| {
             ui.draw(id, style, Some(access), shapes);
-        };
-        let area = Rect::new(0.0, 0.0, w, AREA);
-        let mut shapes = vec![Draw::Shades(area, RADIUS[1], at.h)];
-        shapes.extend(thumb(at.s * w, (1.0 - at.v) * AREA));
-        let access = Access::new(Role::Slider, "Saturation and brightness")
-            .value(value)
-            .disabled(disabled);
-        grip(ui, id, AREA, RADIUS[1], Cursor::Cross, access, shapes);
-        let mut shapes = vec![Draw::Hues(Rect::new(0.0, 0.0, w, THUMB), ROUND)];
-        shapes.extend(thumb(at.h / 360.0 * w, THUMB / 2.0));
-        let access = Access::new(Role::Slider, "Hue")
-            .range(at.h.round().into(), 0.0, 360.0, 1.0)
-            .disabled(disabled);
-        grip(ui, hue, THUMB, ROUND, Cursor::Hand, access, shapes);
-
-        ui.boxed(Style::row().gap(12.0), |ui| {
-            if let Some(c) = hex(ui, color, disabled) {
-                out = Some(Picked { color: c, done: true });
+            if only_white {
+                let over = Style::row().cover().align(Align::Center).justify(Justify::Center);
+                ui.boxed(over, |ui| ui.text("White only", SM, theme::TEXT_MUTED));
             }
         });
         out
     }
 }
 
-/// The colour as text. Taken with Enter or by leaving the field; what is no colour is forgotten.
-fn hex(ui: &mut Ui, color: Rgb, disabled: bool) -> Option<Rgb> {
+/// A saturation one step on, without what the steps before lost to rounding.
+fn step(s: f32, by: f32) -> f32 {
+    (((s + by) * 100.0).round() / 100.0).clamp(0.0, 1.0)
+}
+
+/// Where a colour stands on the disc.
+fn place(at: Hsv) -> (f32, f32) {
+    let (sin, cos) = at.h.to_radians().sin_cos();
+    let r = at.s * REACH;
+    (DISC / 2.0 + cos * r, DISC / 2.0 - sin * r)
+}
+
+/// A filled ring at the place of a colour: visible on every hue.
+fn mark(shapes: &mut Vec<Draw>, at: Hsv, side: f32) {
+    let (x, y) = place(at);
+    let ring = |side: f32, fill: Color, line: f32, color: Color| {
+        let r = Rect::new(x - side / 2.0, y - side / 2.0, side, side);
+        Draw::Shape(r, ROUND, fill, line, color, false)
+    };
+    let pure = Rgb::from(Hsv { v: 1.0, ..at });
+    shapes.push(ring(side + 2.0, Color::CLEAR, 1.0, Color(0x8C00_0000)));
+    let line = if side < MARK { 1.5 } else { 2.5 };
+    shapes.push(ring(side, paint(pure), line, Color::rgb(0xFF_FFFF)));
+}
+
+/// The colour as text, if it is one. Taken with Enter or by leaving the field; what is no colour is forgotten.
+pub fn hex(ui: &mut Ui, colors: &[Rgb], disabled: bool) -> Option<Rgb> {
     let id = ui.id("Hex");
+    let one = match colors {
+        [one] => Some(*one),
+        _ => None,
+    };
     let mut out = None;
     if ui.key(id, |k, _| k == Key::Enter && !disabled).is_some() {
         out = ui.typing(id).and_then(|t| parse_hex(&t));
         ui.reset_field(id);
     } else if let Some(text) = ui.left_text(id).filter(|_| !disabled) {
-        out = parse_hex(&text).filter(|c| *c != color);
+        out = parse_hex(&text).filter(|c| Some(*c) != one);
     }
-    let color = out.unwrap_or(color);
-    ui.text("Hex", SM, theme::TEXT_MUTED);
-    let shown = Style::row()
-        .size(24.0, 24.0)
-        .rigid()
-        .radius(RADIUS[0])
-        .bg(paint(color))
-        .border(theme::BORDER_STRONG);
-    ui.boxed(shown, |_| {});
+    let mut text = out.or(one).map(|c| c.to_string()).unwrap_or_default();
     let look = FieldLook {
         name: "Hex",
-        placeholder: "",
-        w: 110.0,
-        font: MD.mono(),
+        placeholder: if colors.len() > 1 { "Mixed" } else { "#RRGGBB" },
+        w: 78.0,
+        font: SM.mono(),
+        small: true,
         max: 7,
         invalid: false,
         disabled,
     };
-    ui.text_field(id, &mut color.to_string(), look);
+    ui.text_field(id, &mut text, look);
     out
 }
 
-/// A white ring with a dark edge around the point `x`, `y`: visible on every colour.
-fn thumb(x: f32, y: f32) -> [Draw; 2] {
-    let ring = |side: f32, line: f32, color: Color| {
-        let r = Rect::new(x - side / 2.0, y - side / 2.0, side, side);
-        Draw::Shape(r, ROUND, Color::CLEAR, line, color, false)
-    };
-    [
-        ring(THUMB + 2.0, 1.0, Color(0x9900_0000)),
-        ring(THUMB, 2.0, Color::rgb(0xFF_FFFF)),
-    ]
-}
-
-/// A button in a colour, 36 pixels large. The `current` one has a ring around it and gets the focus of a panel.
+/// A round button in a colour, `side` wide; it reaches a little further than it looks. The `current` one has a ring.
 pub fn swatch(
     ui: &mut Ui,
     key: impl Hash,
     name: &str,
     color: Rgb,
-    radius: f32,
+    side: f32,
     current: bool,
     disabled: bool,
 ) -> bool {
     let id = ui.id(key);
     let clicked = !disabled && ui.clicked(id);
     let line = if ui.hovered(id) && !disabled {
-        theme::TEXT_MUTED
+        theme::TEXT
+    } else if color == Rgb::BLACK {
+        theme::TEXT_DISABLED
     } else {
-        theme::BORDER_STRONG
+        Color::CLEAR
     };
-    let side = theme::CONTROL;
-    let mut style = Style::row()
-        .size(side, side)
-        .rigid()
-        .radius(radius)
-        .bg(paint(color))
-        .border(line)
-        .hit();
-    if !disabled {
+    let all = side + 2.0 * AROUND;
+    let mut style = Style::row().size(all, all).rigid().radius(ROUND).hit();
+    if disabled {
+        style = style.fade(ONLY_WHITE);
+    } else {
         style = style.click().focus();
-    }
-    if current {
-        style = style.first();
     }
     let access = Access::new(Role::Button, name)
         .checked(current)
         .disabled(disabled);
-    ui.told(id, style, access, |ui| {
-        if current {
-            let out = 2.0 * ui.hair(2.0);
-            let around = Rect::new(-out, -out, side + 2.0 * out, side + 2.0 * out);
-            let ring = Draw::Shape(around, radius + out, Color::CLEAR, 2.0, theme::TEXT, false);
-            ui.draw(Id::NONE, Style::row().cover(), None, vec![ring]);
-        }
-    });
+    let circle = Rect::new(AROUND, AROUND, side, side);
+    let mut shapes = vec![Draw::Shape(circle, ROUND, paint(color), 1.0, line, false)];
+    if current {
+        let ring = Rect::new(0.0, 0.0, all, all);
+        shapes.push(Draw::Shape(ring, ROUND, Color::CLEAR, 2.0, theme::TEXT, false));
+    }
+    ui.draw(id, style, Some(access), shapes);
     ui.name_tip(id, name);
     clicked
 }
@@ -290,13 +279,22 @@ pub fn color_button(
         ui.close();
     }
     let open = ui.is_open(id);
-    if swatch(ui, name, name, color, ROUND, open, disabled) {
-        ui.open(id, None, false);
-    }
+    ui.boxed(Style::row().rigid().pad(-AROUND), |ui| {
+        if swatch(ui, name, name, color, QUICK, open, disabled) {
+            ui.open(id, None, false);
+        }
+    });
     let mut out = None;
     popover(ui, id, name, Align::End, |ui| {
-        let w = theme::POPOVER - 2.0 * 16.0 - 2.0 * ui.hair(1.0);
-        out = ui.boxed(Style::col().w(w), |ui| picker.show(ui, w, color, disabled));
+        let w = DISC + 2.0 * (QUICK + 16.0);
+        ui.boxed(Style::col().w(w).gap(14.0), |ui| {
+            out = picker.show(ui, w, &[color], false, disabled);
+            ui.boxed(Style::row().justify(Justify::End), |ui| {
+                if let Some(c) = hex(ui, &[color], disabled) {
+                    out = Some(Picked::exact(c));
+                }
+            });
+        });
     });
     out
 }
@@ -311,85 +309,106 @@ mod tests {
     #[derive(Default)]
     struct App {
         picker: Picker,
-        color: Rgb,
+        colors: Vec<Rgb>,
+        only_white: bool,
         seen: Vec<Picked>,
     }
 
     impl cc_ui::ui::View for App {
         fn view(&mut self, ui: &mut Ui) {
-            if let Some(p) = self.picker.show(ui, 286.0, self.color, false) {
-                self.color = p.color;
+            let mut picked = self.picker.show(ui, 340.0, &self.colors, self.only_white, false);
+            if let Some(color) = hex(ui, &self.colors, false) {
+                picked = Some(Picked::exact(color));
+            }
+            if let Some(p) = picked {
+                self.colors = vec![p.color];
                 self.seen.push(p);
             }
         }
     }
 
-    fn stage() -> Stage<App> {
+    const ORANGE: Rgb = Rgb::new(0xFF, 0x60, 0x00);
+
+    fn stage(colors: &[Rgb]) -> Stage<App> {
         let app = App {
-            color: Rgb::new(0xFF, 0x60, 0x00),
+            colors: colors.to_vec(),
             ..App::default()
         };
-        Stage::new(app, 286.0, 500.0, 1.0)
+        Stage::new(app, 340.0, 500.0, 1.0)
     }
 
     #[test]
     fn a_quick_colour_is_final_at_once() {
-        let mut s = stage();
+        let mut s = stage(&[ORANGE]);
         s.click("Blue");
-        let blue = Rgb::new(0, 0, 0xFF);
-        assert_eq!(
-            s.app.seen,
-            [Picked {
-                color: blue,
-                done: true
-            }]
-        );
+        assert_eq!(s.app.seen, [Picked::exact(Rgb::new(0, 0, 0xFF))]);
     }
 
     #[test]
-    fn a_drag_over_the_area_is_live_and_ends_with_one_final_colour() {
-        let mut s = stage();
-        assert!(!s.has("Hue"));
-        s.click("Custom colour");
-        let r = s.place("Saturation and brightness").expect("the area");
-        s.drag(
-            (r.x + 2.0, r.y + 2.0),
-            (r.x + r.w + 40.0, r.y - 10.0),
-            Mods::default(),
-        );
+    fn a_drag_over_the_disc_is_live_and_ends_with_one_final_colour() {
+        let mut s = stage(&[ORANGE]);
+        let r = s.place("Hue and saturation").expect("the disc");
+        let (x, y) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
+        // from the middle straight up and out of the disc
+        s.drag((x, y), (x, y - 200.0), Mods::default());
         let done: Vec<_> = s.app.seen.iter().map(|p| p.done).collect();
         assert_eq!(done, [false, false, true]);
+        assert_eq!(s.app.seen[0].color, Rgb::WHITE, "the middle is white");
         assert_eq!(
-            s.app.color,
-            Rgb::new(0xFF, 0x60, 0x00),
-            "the corner is the pure hue"
+            s.app.colors,
+            [Rgb::new(0x80, 0xFF, 0x00)],
+            "up is between yellow and green"
         );
-        assert!(s.has("#FF6000"));
+        s.drag((r.x + r.w - 2.0, y), (r.x + r.w - 2.0, y), Mods::default());
+        assert_eq!(s.app.colors, [Rgb::new(0xFF, 0, 0)], "red is at the right");
     }
 
     #[test]
-    fn the_hue_survives_black() {
-        let mut s = stage();
-        s.click("Custom colour").click("Off");
-        assert_eq!(s.app.color, Rgb::BLACK);
-        s.click("Saturation and brightness");
-        let c = Hsv::from(s.app.color);
-        assert!((c.h - 22.6).abs() < 2.0, "{c:?}");
+    fn the_keys_turn_the_hue_and_it_survives_white() {
+        let mut s = stage(&[Rgb::new(0, 0, 0xFF)]);
+        s.key(Key::Tab);
+        for _ in 0..4 {
+            s.key(Key::Tab);
+        }
+        s.key(Key::Tab);
+        assert_eq!(s.focus(), Some("Hue and saturation"));
+        for _ in 0..10 {
+            s.key_with(Key::Down, true, false);
+        }
+        assert_eq!(s.app.colors, [Rgb::WHITE]);
+        for _ in 0..10 {
+            s.key_with(Key::Up, true, false);
+        }
+        assert_eq!(s.app.colors, [Rgb::new(0, 0, 0xFF)]);
+        s.key_with(Key::Right, true, false);
+        let hue = Hsv::from(s.app.colors[0]).h;
+        assert!((229.0..231.0).contains(&hue), "{hue}");
+    }
+
+    #[test]
+    fn lamps_that_are_only_white_take_no_colour() {
+        let mut s = stage(&[Rgb::WHITE]);
+        s.app.only_white = true;
+        s.refresh().click("Hue and saturation").click("Red");
+        assert_eq!(s.app.seen, []);
+        s.click("Off");
+        assert_eq!(s.app.colors, [Rgb::BLACK]);
     }
 
     #[test]
     fn a_typed_colour_is_taken_with_enter_and_by_leaving() {
-        let mut s = stage();
-        s.click("Custom colour").click("Hex");
+        let mut s = stage(&[ORANGE]);
+        assert!(s.has("#FF6000"));
+        s.click("Hex");
         s.key_with(Key::Letter('a'), false, true).type_text("0f8");
         assert_eq!(s.app.seen, [], "not while typing");
         s.key(Key::Enter);
-        assert_eq!(s.app.color, Rgb::new(0, 0xFF, 0x88));
+        assert_eq!(s.app.colors, [Rgb::new(0, 0xFF, 0x88)]);
         assert!(s.has("#00FF88"));
         s.key_with(Key::Letter('a'), false, true)
             .type_text("#112233")
             .key(Key::Tab);
-        assert_eq!(s.app.color, Rgb::new(0x11, 0x22, 0x33));
+        assert_eq!(s.app.colors, [Rgb::new(0x11, 0x22, 0x33)]);
         let before = s.app.seen.len();
         s.click("Hex")
             .key_with(Key::Letter('a'), false, true)
@@ -402,5 +421,15 @@ mod tests {
             before,
             "neither nonsense nor the same colour is a change"
         );
+    }
+
+    #[test]
+    fn several_colours_have_no_text_and_nothing_is_taken_from_it() {
+        let mut s = stage(&[ORANGE, Rgb::WHITE]);
+        assert!(s.has("Mixed"), "{:?}", s.texts());
+        s.click("Hex").key(Key::Tab);
+        assert_eq!(s.app.seen, []);
+        s.click("Hex").type_text("ff6000").key(Key::Enter);
+        assert_eq!(s.app.colors, [ORANGE]);
     }
 }

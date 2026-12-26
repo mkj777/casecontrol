@@ -1,4 +1,4 @@
-//! Running conflict scans and conflict actions for the pages and the start-up check (ADR 0001 #31).
+//! Running conflict scans and conflict actions for the panel and the check at the start (ADR 0001 #31).
 //!
 //! Every action is planned from a fresh scan, re-checked against it with [`cc_conflicts::check_action`] (processes
 //! only in this app's Windows session), and then split: same-user work (HKCU `StartupApproved`, terminations of
@@ -13,9 +13,8 @@ use cc_conflicts::{
     Action, ActionOutcome, PlannedAction, ScanOptions, ScanReport, StartType, check_action, execute,
 };
 
-use crate::conflicts::{ConflictScan, KnownDevice, ViewContext, scan_view};
-use crate::hidden::is_device_hidden;
-use crate::startup::{ActionResult, forget_failed_turn_off, forget_restored, remember_start_types};
+use crate::conflict_plan::{ActionResult, forget_failed_turn_off, forget_restored, remember_start_types};
+use crate::conflicts::{ConflictScan, KnownDevice, scan_view};
 use crate::state::AppState;
 
 /// A program the request named that could not be turned into actions.
@@ -38,35 +37,14 @@ pub struct ActionReport {
     pub scan: ConflictScan,
 }
 
-/// All controlled devices and the ones the user did not hide.
-pub fn known_devices(state: &AppState) -> (Vec<KnownDevice>, Vec<KnownDevice>) {
-    let all: Vec<KnownDevice> = state
+/// What the panel shows of `report` with the current devices and settings.
+pub fn conflict_view(state: &AppState, report: &ScanReport) -> ConflictScan {
+    let devices: Vec<KnownDevice> = state
         .engine()
         .map(|e| e.devices().iter().map(KnownDevice::from).collect())
         .unwrap_or_default();
-    let settings = state.settings();
-    let visible = all
-        .iter()
-        .filter(|d| !is_device_hidden(&settings, &d.id))
-        .cloned()
-        .collect();
-    (all, visible)
-}
-
-/// What the pages show of `report` with the current devices and settings.
-pub fn conflict_view(state: &AppState, report: &ScanReport) -> ConflictScan {
-    let (devices, visible) = known_devices(state);
-    let settings = state.settings().clone();
-    scan_view(
-        report,
-        &ViewContext {
-            devices: &devices,
-            visible: &visible,
-            dont_ask: &settings.conflicts.dont_ask,
-            remembered: &settings.conflicts.previous_start_types,
-            session: cc_conflicts::current_session_id(),
-        },
-    )
+    let settings = state.settings().conflicts.clone();
+    scan_view(report, &devices, &settings, cc_conflicts::current_session_id())
 }
 
 /// Runs a conflict scan (processes, services, registry, autostart). Takes a while.
@@ -76,7 +54,7 @@ pub fn run_scan(state: &AppState) -> ScanReport {
     })
 }
 
-/// Scans, keeps the report as the last scan and returns what the pages show of it. Takes a while.
+/// Scans, keeps the report as the last scan and returns what the panel shows of it. Takes a while.
 pub fn scan_and_keep(state: &AppState) -> ConflictScan {
     let report = run_scan(state);
     let view = conflict_view(state, &report);

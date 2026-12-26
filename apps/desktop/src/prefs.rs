@@ -1,4 +1,4 @@
-//! The Settings page's view of `cc_config::Settings`, the changes the page makes, and the pure functions that apply
+//! `cc_config::Settings` as the panel shows them, the changes it makes, and the pure functions that apply
 //! them (plus zone-size and brightness persistence and the engine configuration derived from settings).
 //!
 //! Device brightness (ADR 0001 #33, #40) is part of the active profile and saved there with every change. Versions
@@ -16,7 +16,7 @@ use cc_config::{DeviceOverrides, FRAME_RATE_RANGE, FULL_BRIGHTNESS, HardwareStat
 use cc_core::{DeviceId, Rgb, family};
 use cc_engine::{DeviceSetting, EngineConfig};
 
-/// What the Settings page shows. Every known device family appears in `detectors`, enabled unless switched off.
+/// What the settings show. Every known device family appears in `detectors`, enabled unless switched off.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SettingsView {
     /// Start with Windows (a per-user Task Scheduler logon task, see [`crate::autostart`]).
@@ -66,7 +66,7 @@ impl SettingsView {
     }
 }
 
-/// A partial update from the Settings page; absent fields stay as they are.
+/// A partial update of the settings; absent fields stay as they are.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SettingsPatch {
     /// New autostart intent.

@@ -7,8 +7,6 @@ use crate::icon::Icon;
 pub static APP_WINDOW: Icon = Icon(
     "M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-16a2 2 0 0 1 -2 -2v-12a2 2 0 0 1 2 -2zM10 4v4M2 8h20M6 4v4",
 );
-/// `arrow-left`
-pub static ARROW_LEFT: Icon = Icon("M12 19l-7-7 7-7M19 12H5");
 /// `box`
 pub static BOX: Icon = Icon(
     "M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16ZM3.3 7l8.7 5 8.7-5M12 22V12",
@@ -17,21 +15,12 @@ pub static BOX: Icon = Icon(
 pub static CHECK: Icon = Icon("M20 6 9 17l-5-5");
 /// `chevron-down`
 pub static CHEVRON_DOWN: Icon = Icon("M6 9l6 6 6-6");
+/// `chevron-left`
+pub static CHEVRON_LEFT: Icon = Icon("M15 18l-6-6 6-6");
+/// `chevron-right`
+pub static CHEVRON_RIGHT: Icon = Icon("M9 18l6-6-6-6");
 /// `chevron-up`
 pub static CHEVRON_UP: Icon = Icon("M18 15l-6-6-6 6");
-/// `circle-check`
-pub static CIRCLE_CHECK: Icon = Icon("M2 12a10 10 0 1 0 20 0a10 10 0 1 0 -20 0M16 9l-5.5 5.5L8 12");
-/// `circle-dashed`
-pub static CIRCLE_DASHED: Icon = Icon(
-    "M10.1 2.182a10 10 0 0 1 3.8 0M13.9 21.818a10 10 0 0 1-3.8 0M17.609 3.721a10 10 0 0 1 2.69 2.7M2.182 13.9a10 10 0 0 1 0-3.8M20.279 17.609a10 10 0 0 1-2.7 2.69M21.818 10.1a10 10 0 0 1 0 3.8M3.721 6.391a10 10 0 0 1 2.7-2.69M6.391 20.279a10 10 0 0 1-2.69-2.7",
-);
-/// `circle-question-mark`
-pub static CIRCLE_QUESTION_MARK: Icon =
-    Icon("M2 12a10 10 0 1 0 20 0a10 10 0 1 0 -20 0M9 9.5a3 2.5 0 016 0c0 2-2 2-3 3.5M12 17h.01");
-/// `circle-stop`
-pub static CIRCLE_STOP: Icon = Icon(
-    "M2 12a10 10 0 1 0 20 0a10 10 0 1 0 -20 0M10 9h4a1 1 0 0 1 1 1v4a1 1 0 0 1 -1 1h-4a1 1 0 0 1 -1 -1v-4a1 1 0 0 1 1 -1z",
-);
 /// `circuit-board`
 pub static CIRCUIT_BOARD: Icon = Icon(
     "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2zM11 9h4a2 2 0 0 0 2-2V3M7 9a2 2 0 1 0 4 0a2 2 0 1 0 -4 0M7 21v-4a2 2 0 0 1 2-2h4M13 15a2 2 0 1 0 4 0a2 2 0 1 0 -4 0",
@@ -43,14 +32,6 @@ pub static COPY: Icon = Icon(
 /// `ellipsis`
 pub static ELLIPSIS: Icon = Icon(
     "M11 12a1 1 0 1 0 2 0a1 1 0 1 0 -2 0M18 12a1 1 0 1 0 2 0a1 1 0 1 0 -2 0M4 12a1 1 0 1 0 2 0a1 1 0 1 0 -2 0",
-);
-/// `eye`
-pub static EYE: Icon = Icon(
-    "M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0M9 12a3 3 0 1 0 6 0a3 3 0 1 0 -6 0",
-);
-/// `eye-off`
-pub static EYE_OFF: Icon = Icon(
-    "M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49M14.084 14.158a3 3 0 0 1-4.242-4.242M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143M2 2l20 20",
 );
 /// `fan`
 pub static FAN: Icon = Icon(
@@ -94,6 +75,10 @@ pub static LAMP: Icon = Icon(
 pub static LAPTOP: Icon = Icon(
     "M18 5a2 2 0 0 1 2 2v8.526a2 2 0 0 0 .212.897l1.068 2.127a1 1 0 0 1-.9 1.45H3.62a1 1 0 0 1-.9-1.45l1.068-2.127A2 2 0 0 0 4 15.526V7a2 2 0 0 1 2-2zM20.054 15.987H3.946",
 );
+/// `layout-grid`
+pub static LAYOUT_GRID: Icon = Icon(
+    "M4 3h5a1 1 0 0 1 1 1v5a1 1 0 0 1 -1 1h-5a1 1 0 0 1 -1 -1v-5a1 1 0 0 1 1 -1zM15 3h5a1 1 0 0 1 1 1v5a1 1 0 0 1 -1 1h-5a1 1 0 0 1 -1 -1v-5a1 1 0 0 1 1 -1zM15 14h5a1 1 0 0 1 1 1v5a1 1 0 0 1 -1 1h-5a1 1 0 0 1 -1 -1v-5a1 1 0 0 1 1 -1zM4 14h5a1 1 0 0 1 1 1v5a1 1 0 0 1 -1 1h-5a1 1 0 0 1 -1 -1v-5a1 1 0 0 1 1 -1z",
+);
 /// `lightbulb`
 pub static LIGHTBULB: Icon = Icon(
     "M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5M9 18h6M10 22h4",
@@ -126,11 +111,8 @@ pub static PIPETTE: Icon = Icon(
 /// `plug`
 pub static PLUG: Icon =
     Icon("M12 22v-5M15 8V2M17 8a1 1 0 0 1 1 1v4a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V9a1 1 0 0 1 1-1zM9 8V2");
-/// `power`
-pub static POWER: Icon = Icon("M12 2v10M18.4 6.6a9 9 0 1 1-12.77.04");
-/// `power-off`
-pub static POWER_OFF: Icon =
-    Icon("M18.36 6.64A9 9 0 0 1 20.77 15M6.16 6.16a9 9 0 1 0 12.68 12.68M12 2v4M2 2l20 20");
+/// `plus`
+pub static PLUS: Icon = Icon("M5 12h14M12 5v14");
 /// `rectangle-ellipsis`
 pub static RECTANGLE_ELLIPSIS: Icon = Icon(
     "M4 6h16a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h-16a2 2 0 0 1 -2 -2v-8a2 2 0 0 1 2 -2zM12 12h.01M17 12h.01M7 12h.01",
@@ -154,16 +136,6 @@ pub static SHIELD_ALERT: Icon = Icon(
 pub static SPEAKER: Icon = Icon(
     "M6 2h12a2 2 0 0 1 2 2v16a2 2 0 0 1 -2 2h-12a2 2 0 0 1 -2 -2v-16a2 2 0 0 1 2 -2zM12 6h.01M8 14a4 4 0 1 0 8 0a4 4 0 1 0 -8 0M12 14h.01",
 );
-/// `square`
-pub static SQUARE: Icon =
-    Icon("M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2z");
-/// `square-check-big`
-pub static SQUARE_CHECK_BIG: Icon =
-    Icon("M21 10.656V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h12.344M9 11l3 3L22 4");
-/// `square-dashed`
-pub static SQUARE_DASHED: Icon = Icon(
-    "M5 3a2 2 0 0 0-2 2M19 3a2 2 0 0 1 2 2M21 19a2 2 0 0 1-2 2M5 21a2 2 0 0 1-2-2M9 3h1M9 21h1M14 3h1M14 21h1M3 9v1M21 9v1M3 14v1M21 14v1",
-);
 /// `sun`
 pub static SUN: Icon = Icon(
     "M8 12a4 4 0 1 0 8 0a4 4 0 1 0 -8 0M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41",
@@ -171,8 +143,7 @@ pub static SUN: Icon = Icon(
 /// `triangle-alert`
 pub static TRIANGLE_ALERT: Icon =
     Icon("M21.73 18l-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3M12 9v4M12 17h.01");
-/// `wand`
-pub static WAND: Icon =
-    Icon("M15 4V2M15 16v-2M8 9h2M20 9h2M17.8 11.8 19 13M15 9h.01M17.8 6.2 19 5M3 21l9-9M12.2 6.2 11 5");
+/// `undo-2`
+pub static UNDO_2: Icon = Icon("M9 14 4 9l5-5M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1-5.5 5.5H11");
 /// `x`
 pub static X: Icon = Icon("M18 6 6 18M6 6l12 12");

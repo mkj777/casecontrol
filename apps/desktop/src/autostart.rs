@@ -112,7 +112,7 @@ pub fn delete_task(store: &dyn TaskStore, spec: &TaskSpec) -> Result<bool, cc_sy
     cc_system::delete_ours(store, &Ownership::of(spec))
 }
 
-/// The text the Settings page shows for a failed autostart change: a task under our name that is not ours is
+/// The text the settings show for a failed autostart change: a task under our name that is not ours is
 /// explained as it is ([`cc_system::not_ours_message`]); anything else gets a short lead.
 pub fn change_error_text(err: &cc_system::Error) -> String {
     match err {

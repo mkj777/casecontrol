@@ -124,7 +124,9 @@ fn movie_night() -> Profile {
         devices: BTreeMap::from([
             (motherboard_id(), DeviceSetting::Mode { state: breathing }),
             (keyboard_id(), keyboard(BLUE, PURPLE)),
+            (mouse_id(), direct(vec![BLUE, PURPLE])),
             (speakers_id(), DeviceSetting::Mode { state: wave }),
+            (gpu_id(), level(20)),
         ]),
         brightness: BTreeMap::from([(keyboard_id(), 30)]),
     }

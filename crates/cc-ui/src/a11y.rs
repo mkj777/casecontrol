@@ -219,6 +219,8 @@ impl Tree<'_> {
                 node.add_action(action);
             }
         }
+        // a control has no parts, but a row that is one can have others in it: they are told after it
+        let mut beside = false;
         match n.access.as_ref().map(|a| a.role) {
             Some(Role::Slider) if n.style.has(flag::DRAG) => node.add_action(Action::SetValue),
             Some(Role::TextField) => {
@@ -231,8 +233,6 @@ impl Tree<'_> {
                 Role::Button
                 | Role::CheckBox
                 | Role::Heading
-                | Role::Image
-                | Role::Link
                 | Role::MenuItem
                 | Role::MenuItemRadio
                 | Role::RadioButton
@@ -240,7 +240,7 @@ impl Tree<'_> {
                 | Role::Slider
                 | Role::Switch,
             )
-            | None => {}
+            | None => beside = true,
             _ => {
                 let mut inner = Vec::new();
                 for k in Ui::kids(&ui.tree, i) {
@@ -250,6 +250,24 @@ impl Tree<'_> {
             }
         }
         self.nodes.push((NodeId(id.0), node));
+        if beside {
+            for k in Ui::kids(&ui.tree, i) {
+                self.controls(k, parent, kids);
+            }
+        }
+    }
+
+    /// Adds the controls in the box `i`, but none of its texts.
+    fn controls(&mut self, i: usize, parent: (Id, &str), kids: &mut Vec<NodeId>) {
+        let n = &self.ui.tree[i];
+        if n.access.is_some() && n.style.has(flag::FOCUS) {
+            return self.add(i, parent, kids);
+        }
+        if !n.style.has(flag::INERT) {
+            for k in Ui::kids(&self.ui.tree, i) {
+                self.controls(k, parent, kids);
+            }
+        }
     }
 
     /// The text in a field letter by letter, with the caret, so that it can be read with the arrow keys.
@@ -314,27 +332,21 @@ fn told(a: &Access) -> Node {
         Role::Alert => Kind::Alert,
         Role::AlertDialog => Kind::AlertDialog,
         Role::Button => Kind::Button,
-        Role::Cell => Kind::Cell,
         Role::CheckBox => Kind::CheckBox,
         Role::Dialog => Kind::Dialog,
         Role::Group => Kind::Group,
         Role::Heading => Kind::Heading,
-        Role::Image => Kind::Image,
-        Role::Link => Kind::Link,
         Role::List => Kind::List,
         Role::ListItem => Kind::ListItem,
         Role::Menu => Kind::Menu,
         Role::MenuItem => Kind::MenuItem,
         Role::MenuItemRadio => Kind::MenuItemRadio,
-        Role::Navigation => Kind::Navigation,
         Role::RadioButton => Kind::RadioButton,
         Role::RadioGroup => Kind::RadioGroup,
-        Role::Row => Kind::Row,
         Role::Select => Kind::ComboBox,
         Role::Slider => Kind::Slider,
         Role::Status => Kind::Status,
         Role::Switch => Kind::Switch,
-        Role::Table => Kind::Table,
         Role::TextField => Kind::TextInput,
     });
     if !a.name.is_empty() {
@@ -404,7 +416,7 @@ mod tests {
         let mut name = String::from("Movie night 🎬");
         let mut stage = Stage::new(
             move |ui: &mut Ui| {
-                w::heading(ui, "Startup");
+                w::caption(ui, "Startup");
                 Button::new("Rescan").show(ui);
                 IconButton::new("Close", &icons::X).show(ui);
                 w::switch(ui, "Start with Windows", "Opens in the tray.", true, false);
@@ -415,6 +427,7 @@ mod tests {
                     placeholder: "",
                     w: 200.0,
                     font: theme::MD,
+                    small: false,
                     max: 64,
                     invalid: false,
                     disabled: false,
@@ -439,6 +452,28 @@ mod tests {
             assert!(told.contains(&(kind, name.into())), "{kind:?} {name}: {told:#?}");
         }
         assert!(!told.contains(&(Kind::Label, "Rescan".into())));
+    }
+
+    #[test]
+    fn the_controls_of_a_row_that_is_one_itself_are_told_after_it() {
+        let mut stage = Stage::new(
+            |ui: &mut Ui| {
+                let id = ui.id("row");
+                let access = Access::new(Role::RadioButton, "Keyboard").checked(true);
+                ui.told(id, Style::row().click().focus(), access, |ui| {
+                    ui.text("Keyboard", theme::MD, theme::TEXT);
+                    ui.boxed(Style::row(), |ui| {
+                        w::toggle(ui, "Keyboard on", true, false);
+                    });
+                });
+            },
+            400.0,
+            300.0,
+            1.0,
+        );
+        stage.refresh();
+        let expected = [(Kind::RadioButton, "Keyboard"), (Kind::Switch, "Keyboard on")];
+        assert_eq!(tree(&stage.ui)[..2], expected.map(|(k, n)| (k, n.to_owned())));
     }
 
     #[test]

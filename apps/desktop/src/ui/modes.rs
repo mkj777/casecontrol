@@ -1,139 +1,142 @@
-//! The controls of a hardware mode, as far as it has them (ADR 0001 #25): speed, brightness, direction, colours.
+//! The settings of an effect, as far as it has them (ADR 0001 #25, #50): its colours, speed and direction. Its colour
+//! is picked on the disc above; an effect with several colours shows them here, and the disc changes the chosen one.
+//!
+//! The brightness bar dims an effect like everything else. An effect that was given a lower brightness of its own shows
+//! that here as well, so that it can be turned up again.
 
-use cc_core::{ColorMode, Mode, ModeCaps, ModeState, Rgb};
-use cc_ui::style::Style;
-use cc_ui::theme::{self, MD, RADIUS};
+use cc_core::{Mode, ModeCaps, ModeState, Rgb};
+use cc_ui::icons;
+use cc_ui::style::{Align, Style};
+use cc_ui::theme::{self, MD};
 use cc_ui::ui::Ui;
-use cc_ui::widgets::{self as w, Button};
+use cc_ui::widgets::{self as w, IconButton, Slider};
 
-use super::model::{direction_label, directions};
-use super::parts::{field, slider_field};
-use super::picker::{Picker, swatch};
+use super::model::{direction_label, directions, speed_range, takes_colors};
+use super::picker::{QUICK, swatch};
 
-/// The state of the controls that is not the mode's.
+/// Width of the names at the left.
+const NAMES: f32 = 76.0;
+
+/// The state of the controls that is not the effect's.
 #[derive(Debug, Default)]
-pub struct ModeEditor {
-    /// Which of the mode's colours the picker changes.
-    color: usize,
-    picker: Picker,
+pub struct EffectEditor {
+    /// Which of the effect's colours the disc changes.
+    pub color: usize,
 }
 
-impl ModeEditor {
-    /// Adds the controls of `mode` in a column `w` wide. Returns a new state once something changes.
+impl EffectEditor {
+    /// Adds the settings of `mode`. Returns a new state once something changes, and whether that is the end of the
+    /// change.
     pub fn show(
         &mut self,
         ui: &mut Ui,
-        w: f32,
         mode: &Mode,
         state: &ModeState,
         disabled: bool,
-    ) -> Option<ModeState> {
+    ) -> Option<(ModeState, bool)> {
         let has = |cap| mode.caps.contains(cap);
-        let speed = mode.speed.as_ref().filter(|_| has(ModeCaps::SPEED));
-        let brightness = mode.brightness.as_ref().filter(|_| has(ModeCaps::BRIGHTNESS));
+        let speed = speed_range(mode);
+        let brightness = mode
+            .brightness
+            .as_ref()
+            .filter(|r| has(ModeCaps::BRIGHTNESS) && state.brightness.is_some_and(|b| b < *r.end()));
         let ways = directions(mode);
-        let colors = mode
+        let several = mode
             .colors
             .as_ref()
-            .filter(|_| mode.color_mode == ColorMode::ModeSpecific);
+            .filter(|r| takes_colors(mode) && *r.end() > 1);
+        if speed.is_none() && brightness.is_none() && ways.len() < 2 && several.is_none() {
+            return None;
+        }
         let mut next = state.clone();
-        ui.boxed(Style::col().gap(20.0), |ui| {
-            if let Some(r) = speed {
-                let v = state.speed.unwrap_or(*r.start());
-                if let Some(s) = slider_field(ui, "Speed", v, (*r.start(), *r.end()), "", disabled) {
-                    next.speed = Some(s.value as u32);
+        let mut done = true;
+        ui.boxed(Style::col().gap(8.0), |ui| {
+            if let Some(range) = several {
+                line(ui, "Colours", |ui| {
+                    self.colors(ui, &mut next.colors, (*range.start(), *range.end()), disabled);
+                });
+            }
+            for (name, range, now) in [
+                ("Speed", speed.as_ref(), &mut next.speed),
+                ("Strength", brightness, &mut next.brightness),
+            ] {
+                let Some(range) = range else {
+                    continue;
+                };
+                let slide = line(ui, name, |ui| {
+                    Slider {
+                        name,
+                        value: now.unwrap_or(*range.end()) as f32,
+                        min: *range.start() as f32,
+                        max: *range.end() as f32,
+                        step: 1.0,
+                        disabled,
+                    }
+                    .show(ui, Style::row().grow())
+                });
+                if let Some(slide) = slide {
+                    (*now, done) = (Some(slide.value as u32), slide.done);
                 }
             }
-            if let Some(r) = brightness {
-                let v = state.brightness.unwrap_or(*r.end());
-                if let Some(s) = slider_field(ui, "Brightness", v, (*r.start(), *r.end()), "", disabled) {
-                    next.brightness = Some(s.value as u32);
-                }
-            }
-            if !ways.is_empty() {
+            if ways.len() > 1 {
                 let labels: Vec<&str> = ways.iter().map(|d| direction_label(*d)).collect();
-                let now = state
-                    .direction
-                    .and_then(|d| ways.iter().position(|o| *o == d))
-                    .unwrap_or(0);
-                let to = field(ui, "Direction", "", |ui| {
-                    if labels.len() <= 4 {
+                let now = state.direction.and_then(|d| ways.iter().position(|o| *o == d));
+                let now = now.unwrap_or(0);
+                let to = line(ui, "Direction", |ui| {
+                    if labels.len() == 2 {
                         ui.boxed(Style::col().grow().min_w(0.0), |ui| {
                             w::segmented(ui, "Direction", &labels, now, disabled)
                         })
                     } else {
                         let options: Vec<_> = labels.iter().map(|l| (*l, false)).collect();
-                        w::select(ui, "Direction", &options, now, None, disabled)
+                        w::select(ui, "Direction", &options, now, Align::Start, disabled)
                     }
                 });
                 if let Some(d) = to.and_then(|i| ways.get(i)) {
                     next.direction = Some(*d);
                 }
             }
-            match (colors, mode.color_mode) {
-                (Some(range), _) if *range.end() > 0 => {
-                    let (least, most) = (*range.start(), *range.end());
-                    field(ui, "Colours", "", |ui| {
-                        ui.boxed(Style::col().grow().gap(16.0), |ui| {
-                            self.colors(ui, w, &mut next.colors, (least, most), disabled);
-                        });
-                    });
-                }
-                (_, ColorMode::Random) => note(ui, "The device picks the colours in this mode."),
-                (_, ColorMode::PerLed) => note(ui, "This mode uses the current LED colours."),
-                _ if speed.is_none() && brightness.is_none() && ways.is_empty() => {
-                    note(ui, "This mode has no settings.");
-                }
-                _ => {}
-            }
         });
-        (next != *state).then_some(next)
+        // the end of a drag counts, also where it changes nothing more
+        (next != *state || !done).then_some((next, done))
     }
 
-    fn colors(
-        &mut self,
-        ui: &mut Ui,
-        w: f32,
-        colors: &mut Vec<Rgb>,
-        (least, most): (usize, usize),
-        disabled: bool,
-    ) {
+    fn colors(&mut self, ui: &mut Ui, colors: &mut Vec<Rgb>, (least, most): (usize, usize), disabled: bool) {
         self.color = self.color.min(colors.len().saturating_sub(1));
-        ui.boxed(Style::row().wrap().gaps(12.0, 12.0), |ui| {
+        ui.boxed(Style::row().wrap().gaps(12.0, 10.0).fill().min_w(0.0), |ui| {
             for (i, c) in colors.iter().enumerate() {
                 let name = format!("Colour {}", i + 1);
-                if swatch(ui, i, &name, *c, RADIUS[0], i == self.color, disabled) {
+                if swatch(ui, i, &name, *c, QUICK - 4.0, i == self.color, disabled) {
                     self.color = i;
                 }
             }
         });
-        let (add, remove) = (colors.len() < most, colors.len() > least);
-        if add || remove {
-            ui.boxed(Style::row().wrap().gaps(12.0, 12.0), |ui| {
-                if add && Button::new("Add colour").disabled(disabled).show(ui) {
-                    colors.push(colors.last().copied().unwrap_or(Rgb::WHITE));
-                    self.color = colors.len() - 1;
-                }
-                if remove && Button::new("Remove colour").disabled(disabled).show(ui) {
-                    colors.remove(self.color);
-                }
-            });
+        let remove = IconButton::new("Remove colour", &icons::MINUS).tooltip(Align::End);
+        if remove.disabled(disabled || colors.len() <= least.max(1)).show(ui) {
+            colors.remove(self.color);
+            self.color = self.color.min(colors.len().saturating_sub(1));
         }
-        if let Some(c) = colors.get_mut(self.color)
-            && let Some(p) = self.picker.show(ui, w, *c, disabled)
-        {
-            *c = p.color;
+        let add = IconButton::new("Add colour", &icons::PLUS).tooltip(Align::End);
+        if add.disabled(disabled || colors.len() >= most).show(ui) {
+            colors.push(colors.last().copied().unwrap_or(Rgb::WHITE));
+            self.color = colors.len() - 1;
         }
     }
 }
 
-fn note(ui: &mut Ui, text: &str) {
-    ui.text_wrap(text, MD, theme::TEXT_MUTED);
+/// A name with a control to its right.
+pub fn line<R>(ui: &mut Ui, name: &str, f: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.boxed(Style::row().gap(4.0).min_h(theme::CONTROL_SM), |ui| {
+        ui.boxed(Style::row().w(NAMES).rigid(), |ui| {
+            ui.text(name, MD, theme::TEXT_MUTED)
+        });
+        f(ui)
+    })
 }
 
 #[cfg(test)]
 mod tests {
-    use cc_core::Direction;
+    use cc_core::{ColorMode, Direction};
     use cc_ui::stage::Stage;
     use cc_ui::ui::Key;
 
@@ -142,14 +145,14 @@ mod tests {
     const RED: Rgb = Rgb::new(0xFF, 0, 0);
 
     struct App {
-        editor: ModeEditor,
+        editor: EffectEditor,
         mode: Mode,
         state: ModeState,
     }
 
     impl cc_ui::ui::View for App {
         fn view(&mut self, ui: &mut Ui) {
-            if let Some(s) = self.editor.show(ui, 300.0, &self.mode, &self.state, false) {
+            if let Some((s, _)) = self.editor.show(ui, &self.mode, &self.state, false) {
                 self.state = s;
             }
         }
@@ -157,7 +160,7 @@ mod tests {
 
     fn stage(caps: ModeCaps, color_mode: ColorMode) -> Stage<App> {
         let app = App {
-            editor: ModeEditor::default(),
+            editor: EffectEditor::default(),
             mode: Mode {
                 id: 3,
                 name: "Wave".into(),
@@ -175,24 +178,24 @@ mod tests {
                 colors: vec![RED],
             },
         };
-        Stage::new(app, 300.0, 700.0, 1.0)
+        Stage::new(app, 340.0, 700.0, 1.0)
     }
 
     #[test]
-    fn only_what_the_mode_has_is_there() {
+    fn only_what_the_effect_has_is_there() {
         let s = stage(ModeCaps::SPEED, ColorMode::Random);
-        assert!(s.has("Speed") && !s.has("Brightness") && !s.has("Direction") && !s.has("Colours"));
-        assert!(s.has("The device picks the colours in this mode."));
-        assert!(stage(ModeCaps::empty(), ColorMode::None).has("This mode has no settings."));
-        assert!(stage(ModeCaps::empty(), ColorMode::PerLed).has("This mode uses the current LED colours."));
+        assert!(s.has("Speed") && !s.has("Strength") && !s.has("Direction") && !s.has("Colours"));
+        assert_eq!(stage(ModeCaps::empty(), ColorMode::None).ui.size().1, 0.0);
     }
 
     #[test]
     fn every_control_changes_its_part_of_the_state() {
         let all = ModeCaps::SPEED | ModeCaps::BRIGHTNESS | ModeCaps::DIRECTION_LR;
         let mut s = stage(all, ColorMode::ModeSpecific);
+        assert!(!s.has("Strength"), "the brightness bar does it");
+        s.app.state.brightness = Some(1);
+        s.refresh().click("Strength").key(Key::Home);
         s.click("Speed").key(Key::Home);
-        s.click("Brightness").key(Key::Home);
         s.click("Right");
         let state = s.app.state.clone();
         assert_eq!(
@@ -203,19 +206,21 @@ mod tests {
     }
 
     #[test]
-    fn colours_are_added_changed_and_removed_within_the_modes_limits() {
+    fn colours_are_added_and_removed_within_the_effects_limits() {
         let mut s = stage(ModeCaps::empty(), ColorMode::ModeSpecific);
-        assert!(!s.has("Remove colour"));
-        s.click("Add colour");
-        assert_eq!(s.app.state.colors, [RED, RED], "a copy of the last one");
-        assert!(!s.has("Add colour"));
-        s.click("Blue");
+        s.click("Remove colour");
+        assert_eq!(s.app.state.colors, [RED], "it needs one");
+        s.click("Add colour").click("Add colour");
         assert_eq!(
             s.app.state.colors,
-            [RED, Rgb::new(0, 0, 0xFF)],
-            "the new one is chosen"
+            [RED, RED],
+            "a copy of the last one, and no third"
         );
+        assert_eq!(s.app.editor.color, 1, "the new one is chosen");
         s.click("Colour 1").click("Remove colour");
-        assert_eq!(s.app.state.colors, [Rgb::new(0, 0, 0xFF)]);
+        assert_eq!(
+            (s.app.state.colors.as_slice(), s.app.editor.color),
+            ([RED].as_slice(), 0)
+        );
     }
 }

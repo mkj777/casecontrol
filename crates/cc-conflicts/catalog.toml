@@ -13,17 +13,17 @@
 #   uninstall_names    case-insensitive substring of an Uninstall key DisplayName
 #   install_paths      directories checked for existence after %VAR% expansion
 #   lighting_providers case-insensitive prefix of a Windows Dynamic Lighting provider name
-#   class              suite (full RGB suite: may appear in the start dialog, ADR 0001 #31) | vendor_tool (any
-#                      other software: listed on the Conflicts page only)
+#   class              suite (full RGB suite: the panel opens by itself for it, ADR 0001 #31) | vendor_tool (any
+#                      other software: only listed)
 #   access             hid | smbus | superio | kernel_driver | lamparray | gpu_i2c
 #   affects            cc_core::family ids or "all"; empty when the software only fights over devices CaseControl
 #                      does not drive
 #   verified           false when research 03 marked any listed process/service/driver name UNVERIFIED
 #
 # How the app uses an entry (ADR 0001 #12, #31):
-#   - Every finding is listed on the Conflicts page. A finding "affects" our devices only through `affects`.
-#   - Only `class = "suite"` entries can appear in the start dialog, and only when they affect a detected, non-hidden
-#     device and have something to close (a process or running service) or an autostart item that is on.
+#   - Every finding is listed in the panel. A finding "affects" our devices only through `affects`.
+#   - The panel opens by itself only for `class = "suite"` entries, and only when they affect a device CaseControl
+#     controls and have something to close (a process or running service) or an autostart item that is on.
 #   - On a click CaseControl may: end the entry's processes, stop its running Win32 services, turn its autostart off
 #     (StartupApproved value "disabled" for Run / Startup folder items, services to Manual) or back on. It never
 #     touches `drivers`, never deletes Run values, services or files, and never acts on anything a fresh scan does not
