@@ -82,7 +82,7 @@ Before: all devices driven by CaseControl with a distinctive profile (e.g. all r
       administrator's name and password: the switch stays off and Settings shows the full sentence about the other
       account.
 - [ ] **Both switches at once**: switch Save colours to the devices while the UAC prompt of Apply colours before
-      sign-in is open: the save switch works; only the switch whose command runs is greyed out.
+      sign-in is open: the save switch works; only the switch that is at work is greyed out.
 - [ ] **Save colours to the devices on**: the line under the switch names the devices that were not saved (expected:
       Wooting, PRO Wireless, RTX 5080 "can't store lighting"; G560 possibly "original state unknown"). Log one result
       per device. Power off completely (unplug or PSU switch for 10 s), power on, stay in the BIOS or on the sign-in
@@ -104,10 +104,11 @@ Before: all devices driven by CaseControl with a distinctive profile (e.g. all r
       `silent uninstall: the start-up task is left`; the logon task is gone; saved devices are restored.
 - [ ] **Uninstall with a switched-off family**: with Save colours to the devices on (MSI saved), switch the MSI
       detector off in Settings, uninstall: the MSI board is still restored (clean-up log lists it).
-- [ ] **Upgrade with the old setup keeps the start-up task**: with Start with Windows and Apply colours before sign-in
-      on, run the installer of a newer (or the same) version over the installed one and choose to uninstall first on
-      its reinstall page: no clean-up runs (no UAC prompt, no `uninstall clean-up` log line), both tasks still exist
-      afterwards and Settings shows both switches on; the saved device state is not restored.
+- [ ] **Setup over an installed version**: with Start with Windows and Apply colours before sign-in on, run the setup of a
+      newer (or the same) version: no clean-up runs (no UAC prompt, no `uninstall clean-up` log line), both tasks still
+      exist afterwards and Settings shows both switches on; the saved device state is not restored.
+- [ ] **Update from 0.1.4**: with 0.1.4 installed and running, "Update now" installs the native version and starts it with
+      its window; profiles, settings, hidden zones, LED counts and both tasks are as before.
 
 ## Results
 
