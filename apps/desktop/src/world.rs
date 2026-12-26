@@ -28,12 +28,11 @@ pub fn is_demo() -> bool {
 }
 
 fn demo_dir() -> Option<PathBuf> {
-    if cfg!(test) {
-        return Some(std::env::temp_dir().join(format!("casecontrol-test-{}", std::process::id())));
-    }
-    #[cfg(feature = "demo")]
+    #[cfg(test)]
+    return Some(tests::dir());
+    #[cfg(all(feature = "demo", not(test)))]
     return Some(cc_demo::dir());
-    #[cfg(not(feature = "demo"))]
+    #[cfg(not(any(feature = "demo", test)))]
     None
 }
 
@@ -149,9 +148,30 @@ pub fn run_as_admin(
 
 #[cfg(test)]
 mod tests {
+    use std::hash::{DefaultHasher, Hash as _, Hasher as _};
     use std::path::Path;
+    use std::sync::OnceLock;
 
     use super::*;
+
+    /// The sample world of this test: a folder in the build folder, empty at first. A test has the same one in every
+    /// run, so nothing piles up. Its name is short because Windows does not take long paths everywhere.
+    pub fn dir() -> PathBuf {
+        static DIR: OnceLock<PathBuf> = OnceLock::new();
+        let dir = DIR.get_or_init(|| {
+            let mut test = DefaultHasher::new();
+            std::thread::current().name().hash(&mut test);
+            // target/debug/deps/<test program>
+            let program = std::env::current_exe().expect("the test program");
+            let target = program.ancestors().nth(3).expect("the build folder");
+            let dir = target
+                .join("tmp")
+                .join(format!("world-{:08x}", test.finish() as u32));
+            let _ = std::fs::remove_dir_all(&dir);
+            dir
+        });
+        dir.clone()
+    }
 
     /// What would reach the real folders, account, devices, tasks and programs without asking which world this is.
     const DIRECT: [&str; 10] = [

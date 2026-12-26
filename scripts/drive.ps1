@@ -11,7 +11,7 @@ param(
   [string]$Do = 'shot start',
   # Folder for the pictures.
   [string]$Out = "$env:TEMP\casecontrol-shots",
-  # Folder for settings and profiles; a new one gets the sample ones.
+  # Folder for settings and profiles; a new one gets the sample ones. Without it they are gone afterwards.
   [string]$Data = "$env:TEMP\casecontrol-drive-$PID",
   [string]$Exe = "$PSScriptRoot\..\target\debug\casecontrol-desktop.exe"
 )
@@ -156,4 +156,5 @@ try {
     & $Exe --quit | Out-Null
     if (-not $app.WaitForExit(5000)) { $app.Kill(); throw 'CaseControl did not quit by itself' }
   }
+  if (-not $PSBoundParameters.ContainsKey('Data')) { Remove-Item $Data -Recurse -ErrorAction Ignore }
 }
