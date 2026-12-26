@@ -11,7 +11,7 @@ members = [
     "crates/cc-engine",
     "crates/cc-demo",
     "crates/cc-ui",
-    "apps/desktop/src-tauri",
+    "apps/desktop",
 ]
 
 [workspace.package]
@@ -43,17 +43,15 @@ bitflags = { version = "2", features = ["serde"] }
 
 # errors / logging
 thiserror = "2"
-anyhow = "1"
 tracing = "0.1"
+# only for the hardware dump examples; the app writes its log itself
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
-tracing-appender = "0.2"
 
 # concurrency
 crossbeam-channel = "0.5"
 parking_lot = "0.12"
 
 # platform
-hidapi = { version = "2", default-features = false, features = ["windows-native"] }
 windows = "0.62"
 windows-core = "0.62"
 windows-sys = "0.61"
@@ -61,13 +59,10 @@ directories = "6"
 # screen readers; does nothing until one asks for the window's content
 accesskit = "0.25"
 accesskit_windows = "0.35"
-
-# tauri
-tauri = { version = "2", features = ["tray-icon"] }
-tauri-build = { version = "2", features = [] }
-tauri-plugin-single-instance = "2"
-# The only network access (ADR 0001 #39). native-tls = SChannel and the Windows certificate store, no rustls/ring.
-tauri-plugin-updater = { version = "2.14", default-features = false, features = ["native-tls", "system-proxy"] }
+# checks the signature of an update (ADR 0001 #39)
+minisign-verify = "0.3"
+# icon, manifest and version of the executable
+embed-resource = "3"
 
 [workspace.lints.rust]
 unsafe_code = "deny"
@@ -82,7 +77,7 @@ dbg_macro = "warn"
 todo = "warn"
 
 [profile.release]
-lto = "thin"
+lto = "fat"
 codegen-units = 1
 strip = "symbols"
 panic = "abort"

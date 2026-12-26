@@ -1,0 +1,42 @@
+[package]
+name = "casecontrol-desktop"
+description = "CaseControl desktop app: window, tray, pages and what ties the crates together"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[lib]
+name = "casecontrol_desktop_lib"
+
+[features]
+# Sample devices, profiles and programs instead of the real ones; CASECONTROL_DEMO names the folder for them. For
+# trying, measuring and photographing the app; never part of a release.
+demo = ["dep:cc-demo"]
+
+[dependencies]
+cc-core = { workspace = true }
+cc-config = { workspace = true }
+cc-conflicts = { workspace = true }
+cc-system = { workspace = true }
+cc-drivers = { workspace = true }
+cc-engine = { workspace = true }
+cc-ui = { workspace = true }
+cc-demo = { workspace = true, optional = true }
+minisign-verify = { workspace = true }
+parking_lot = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+toml = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+cc-demo = { workspace = true }
+
+[build-dependencies]
+embed-resource = { workspace = true }
+
+[lints]
+workspace = true
