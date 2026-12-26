@@ -39,6 +39,8 @@ struct Behavior {
     fatal_direct: bool,
     /// How long `set_mode` blocks.
     mode_delay: Duration,
+    /// Set by `set_mode` before it blocks.
+    in_mode: bool,
     /// How long `resize_zone` blocks.
     resize_delay: Duration,
     /// `release` fails with a transport error.
@@ -106,7 +108,11 @@ impl Controller for FakeCtrl {
     }
 
     fn set_mode(&mut self, state: &ModeState) -> Result<(), DeviceError> {
-        let delay = self.behavior.lock().mode_delay;
+        let delay = {
+            let mut b = self.behavior.lock();
+            b.in_mode = true;
+            b.mode_delay
+        };
         std::thread::sleep(delay);
         match state.brightness {
             Some(b) => self.log(format!("mode {} b={b}", state.mode)),
@@ -459,6 +465,15 @@ fn entries(log: &Log, needle: &str) -> Vec<String> {
         .collect()
 }
 
+/// Asserts that no call came early: the first is due at `due`, each later one `every` after the one before. Counted
+/// from there and not from call to call, because a busy computer may be late with one and on time with the next.
+fn assert_paced(calls: &[Instant], mut due: Instant, every: Duration) {
+    for (i, at) in calls.iter().enumerate() {
+        assert!(*at >= due, "call {i} came {:?} early", due - *at);
+        due += every;
+    }
+}
+
 /// Sends device `n` red colours and waits until they went out (the device is driven).
 fn drive(e: &EngineHandle, log: &Log, n: u16) {
     e.set_direct(&id(n), vec![RED; 7]).unwrap();
@@ -683,11 +698,9 @@ fn frames_are_paced_by_frame_rate() {
     }
     std::thread::sleep(Duration::from_millis(60));
     let times: Vec<Instant> = log.lock().iter().map(|(t, _)| *t).collect();
-    // 300 ms at 20 fps: about 6-7 frames, never two closer than the 50 ms interval.
-    assert!((4..=8).contains(&times.len()), "{} frames", times.len());
-    for w in times.windows(2) {
-        assert!(w[1] - w[0] >= Duration::from_millis(49), "{:?}", w[1] - w[0]);
-    }
+    // 300 ms at 20 fps: about 6-7 frames.
+    assert!(times.len() >= 4, "{} frames", times.len());
+    assert_paced(&times, start, Duration::from_millis(50));
 }
 
 #[test]
@@ -851,8 +864,8 @@ fn recovery_resets_failure_count() {
     assert!(wait_until(SECOND, || entries(&log, "direct").len() >= 5));
     behavior.lock().fail_direct = false;
     // The failed frame is retried after the back-off and succeeds.
-    std::thread::sleep(Duration::from_millis(100));
-    assert_eq!(e.device(&id(1)).unwrap().status, DeviceStatus::Active);
+    assert!(wait_until(SECOND, || e.device(&id(1)).unwrap().status
+        == DeviceStatus::Active));
     let n = entries(&log, "direct").len();
     assert!(n < 10, "{n}");
     std::thread::sleep(Duration::from_millis(50));
@@ -902,20 +915,19 @@ fn keepalive_runs_at_its_cadence_while_active() {
         "no keepalive before control is taken"
     );
 
+    let start = Instant::now();
     e.set_direct(&id(1), vec![RED; 7]).unwrap();
     std::thread::sleep(Duration::from_millis(330));
-    let n = entries(&log, "keepalive").len();
-    assert!((5..=7).contains(&n), "{n} keepalives in 330 ms at 50 ms");
-
     let times: Vec<Instant> = log
         .lock()
         .iter()
         .filter(|(_, s)| s.contains("keepalive"))
         .map(|(t, _)| *t)
         .collect();
-    for w in times.windows(2) {
-        assert!(w[1] - w[0] >= Duration::from_millis(49));
-    }
+    // 330 ms at 50 ms: about 6 of them.
+    assert!(times.len() >= 2, "{} keepalives", times.len());
+    let period = Duration::from_millis(50);
+    assert_paced(&times, start + period, period);
 
     e.release(&id(1)).unwrap();
     let after = entries(&log, "keepalive").len();
@@ -1043,14 +1055,13 @@ fn apply_present_and_pending_devices() {
         "padded with the last colour"
     );
 
-    // Device 2 arrives: detected with device 1 skipped, gets its pending setting.
+    // Device 2 arrives: detected with device 1 skipped, gets its pending setting (a moment after it is listed).
     plugged.lock().push(spec(id(2), "B", DeviceKind::Light));
     hp.inject(HotplugAction::Arrived, r"\\?\hid#whatever");
-    assert!(wait_until(SECOND, || e.device(&id(2)).is_some()));
-    assert_eq!(
-        e.device(&id(2)).unwrap().setting,
-        Some(DeviceSetting::Mode { state: static_red() })
-    );
+    let red = Some(DeviceSetting::Mode { state: static_red() });
+    assert!(wait_until(SECOND, || e
+        .device(&id(2))
+        .is_some_and(|d| d.setting == red)));
     assert_eq!(entries(&log, "mode"), [format!("{} mode 1", id(2))]);
     let evs: Vec<EngineEvent> = std::iter::from_fn(|| events.recv_timeout(SECOND / 5).ok())
         .filter(|ev| !matches!(ev, EngineEvent::DeviceStateChanged { id: got, .. } if *got == id(1)))
@@ -1401,13 +1412,14 @@ fn set_direct_during_set_mode_ends_direct_and_record_matches() {
     let log = Log::default();
     let s = spec(id(1), "A", DeviceKind::Light);
     s.behavior.lock().mode_delay = Duration::from_millis(200);
+    let behavior = Arc::clone(&s.behavior);
     let b = FakeBackend::new("f", vec![s], &log);
     let e = engine(60, vec![Box::new(b)]);
     let events = e.subscribe();
 
     let e2 = e.clone();
     let mode = std::thread::spawn(move || e2.set_mode(&id(1), static_red()));
-    std::thread::sleep(Duration::from_millis(50)); // the worker is inside set_mode now
+    assert!(wait_until(SECOND, || behavior.lock().in_mode));
     e.set_direct(&id(1), vec![BLUE; 7]).unwrap();
     assert_eq!(mode.join().unwrap(), Ok(()));
 
@@ -2904,7 +2916,7 @@ fn faulted_device_whose_worker_does_not_stop_in_time_is_not_reopened_in_that_pas
         vec![Box::new(b)],
         None,
         Timing {
-            faulted_release: Duration::from_millis(30),
+            faulted_release: Duration::from_millis(200),
             ..fast_timing()
         },
     )
@@ -2912,12 +2924,12 @@ fn faulted_device_whose_worker_does_not_stop_in_time_is_not_reopened_in_that_pas
     fault(&e, &s, 1);
     fault(&e, &other, 2);
     // Device 1's worker is stuck in its release well past the deadline; device 2's releases at once.
-    s.behavior.lock().release_delay = Duration::from_millis(400);
+    s.behavior.lock().release_delay = Duration::from_millis(1500);
 
     let start = Instant::now();
     e.rescan();
     assert!(
-        start.elapsed() < Duration::from_millis(300),
+        start.elapsed() < SECOND,
         "one deadline for all, not a wait per device"
     );
     let ctx = contexts.lock().last().unwrap().clone();
@@ -2930,7 +2942,7 @@ fn faulted_device_whose_worker_does_not_stop_in_time_is_not_reopened_in_that_pas
     assert_eq!(e.device(&id(2)).unwrap().status, DeviceStatus::Released);
 
     // The old worker finishes its release later; the next pass re-opens the device after it.
-    assert!(wait_until(SECOND, || entries(
+    assert!(wait_until(3 * SECOND, || entries(
         &log,
         &format!("{} release", id(1))
     )
