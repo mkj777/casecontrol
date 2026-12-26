@@ -44,11 +44,15 @@ impl Backend for WootingBackend {
         Bus::Hid
     }
 
+    fn drives_vendor(&self, vid: u16) -> bool {
+        vid == protocol::VID
+    }
+
     fn detect(&self, ctx: &DetectContext) -> Vec<Detected> {
         if !ctx.is_enabled(family::WOOTING) {
             return Vec::new();
         }
-        let devices = match cc_hid::enumerate() {
+        let devices = match cc_hid::enumerate(is_ours) {
             Ok(d) => d,
             Err(e) => {
                 tracing::warn!(target: "cc_drivers::wooting", error = %e, "HID enumeration failed");
@@ -93,6 +97,13 @@ pub fn device_id(info: &HidDeviceInfo) -> DeviceId {
     DeviceId::hid(info.vid, protocol::PID_60HE_ARM, info.serial.as_deref())
 }
 
+/// Whether this is the V3 configuration interface of a 60HE (ARM).
+fn is_ours(d: &HidDeviceInfo) -> bool {
+    d.vid == protocol::VID
+        && protocol::PIDS_60HE_ARM.contains(&d.pid)
+        && d.usage_page == protocol::USAGE_PAGE_V3
+}
+
 /// Picks the interfaces to drive from an enumeration and computes their ids, without any I/O.
 ///
 /// Matches the reference's detector for the 60HE (ARM): vendor `31E3`, product `1310`/`1311`/`1312` (gamepad
@@ -101,17 +112,8 @@ pub fn device_id(info: &HidDeviceInfo) -> DeviceId {
 /// else. If one serial shows up on several 0xFF55 collections only the first is kept. Serial-less devices that
 /// would share an id get ordinals in enumeration order.
 pub fn candidates(devices: &[HidDeviceInfo]) -> Vec<(DeviceId, &HidDeviceInfo)> {
-    let matching: Vec<&HidDeviceInfo> = devices
-        .iter()
-        .filter(|d| {
-            d.vid == protocol::VID
-                && protocol::PIDS_60HE_ARM.contains(&d.pid)
-                && d.usage_page == protocol::USAGE_PAGE_V3
-        })
-        .collect();
-
     let mut picked: Vec<(DeviceId, &HidDeviceInfo)> = Vec::new();
-    for d in matching {
+    for d in devices.iter().filter(|d| is_ours(d)) {
         let id = device_id(d);
         // Same rule as `DeviceId::hid`: empty, whitespace-only and all-zero serials count as absent.
         let has_serial = d
@@ -167,7 +169,7 @@ pub fn description(id: DeviceId, info: &HidDeviceInfo) -> (DeviceDescription, Ve
         info: DeviceInfo {
             id,
             name: NAME_60HE_ARM.to_owned(),
-            vendor: info.manufacturer.clone().unwrap_or_else(|| "Wooting".to_owned()),
+            vendor: "Wooting".to_owned(),
             kind: DeviceKind::Keyboard,
             bus: Bus::Hid,
             location: info.path.clone(),

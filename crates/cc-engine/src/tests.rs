@@ -279,6 +279,8 @@ fn description(id: DeviceId, name: &str, kind: DeviceKind) -> DeviceDescription 
 struct FakeBackend {
     family: &'static str,
     bus: Bus,
+    /// The only USB vendor it drives; `None` for any.
+    vendor: Option<u16>,
     plugged: Arc<Mutex<Vec<Spec>>>,
     failures: Vec<(String, DeviceError)>,
     log: Log,
@@ -294,6 +296,7 @@ impl FakeBackend {
         Self {
             family,
             bus: Bus::Hid,
+            vendor: None,
             plugged: Arc::new(Mutex::new(specs)),
             failures: Vec::new(),
             log: Arc::clone(log),
@@ -311,6 +314,10 @@ impl Backend for FakeBackend {
 
     fn bus(&self) -> Bus {
         self.bus
+    }
+
+    fn drives_vendor(&self, vid: u16) -> bool {
+        self.vendor.is_none_or(|v| v == vid)
     }
 
     fn detect(&self, ctx: &DetectContext) -> Vec<Detected> {
@@ -407,7 +414,6 @@ fn fast_timing() -> Timing {
         backoff_base: Duration::from_millis(2),
         backoff_max: Duration::from_millis(8),
         max_failures: 10,
-        hotplug_poll: Duration::from_millis(10),
         resume_debounce: Duration::from_millis(300),
         resume_settle: Duration::from_millis(5),
         resume_retry: Duration::from_millis(300),
@@ -490,7 +496,11 @@ fn detection_produces_sorted_views_and_failures() {
     b.failures.push(("HID: broken".into(), DeviceError::Timeout));
     let e = engine(30, vec![Box::new(b)]);
 
-    let names: Vec<String> = e.devices().into_iter().map(|v| v.description.info.name).collect();
+    let names: Vec<String> = e
+        .devices()
+        .iter()
+        .map(|v| v.description.info.name.clone())
+        .collect();
     assert_eq!(names, ["Board", "Alpha keyboard", "Zeta keyboard"]);
 
     let v = e.device(&id(1)).unwrap();
@@ -511,10 +521,57 @@ fn detection_produces_sorted_views_and_failures() {
     assert_eq!(f[0].location, "HID: broken");
     assert_eq!(f[0].error, DeviceError::Timeout);
 
-    let json = serde_json::to_value(e.device(&id(1)).unwrap()).unwrap();
-    assert_eq!(json["status"], serde_json::json!({"state": "released"}));
-    assert_eq!(json["hardware"], serde_json::Value::Null);
     assert!(log.lock().is_empty(), "detection alone sends nothing");
+}
+
+#[test]
+fn an_open_engine_has_its_devices_once_it_looked_for_them() {
+    let log = Log::default();
+    let board = spec(id(1), "Board", DeviceKind::Motherboard);
+    let cfg = EngineConfig {
+        resume: false,
+        ..cfg(30)
+    };
+    let e = crate::open(cfg, vec![Box::new(FakeBackend::new("fam_a", vec![board], &log))]).unwrap();
+    let events = e.subscribe();
+    assert!(e.devices().is_empty());
+    e.begin();
+    assert_eq!(e.devices().len(), 1);
+    assert!(matches!(events.try_recv(), Ok(EngineEvent::DeviceAdded { .. })));
+}
+
+#[test]
+fn a_listener_is_forgotten_when_it_has_heard_enough() {
+    let log = Log::default();
+    let board = spec(id(1), "Board", DeviceKind::Motherboard);
+    let e = engine(60, vec![Box::new(FakeBackend::new("fam_a", vec![board], &log))]);
+    let heard = Arc::new(Mutex::new(0));
+    let count = Arc::clone(&heard);
+    e.listen(move |_| {
+        *count.lock() += 1;
+        false
+    });
+    let events = e.subscribe();
+    drive(&e, &log, 1);
+    e.release(&id(1)).unwrap();
+    assert!(events.try_iter().count() > 1);
+    assert_eq!(*heard.lock(), 1);
+}
+
+#[test]
+fn a_view_says_whether_the_device_shows_its_colours() {
+    let log = Log::default();
+    let board = spec(id(1), "Board", DeviceKind::Motherboard);
+    let e = engine(60, vec![Box::new(FakeBackend::new("fam_a", vec![board], &log))]);
+    let shows = || e.device(&id(1)).unwrap().shows_colors;
+    assert!(!shows(), "its own lighting");
+    drive(&e, &log, 1);
+    assert!(shows());
+    e.set_mode(&id(1), static_red()).unwrap();
+    assert!(!shows(), "a mode of the device");
+    drive(&e, &log, 1);
+    e.release(&id(1)).unwrap();
+    assert!(!shows());
 }
 
 #[test]
@@ -1007,7 +1064,7 @@ fn hotplug_removal_drops_device_without_release() {
     .unwrap();
     drive(&e, &log, 2);
     let events = e.subscribe();
-    let location = e.device(&id(1)).unwrap().description.info.location;
+    let location = e.device(&id(1)).unwrap().description.info.location.clone();
     hp.inject(HotplugAction::Removed, &location.to_ascii_lowercase());
     assert_eq!(
         events.recv_timeout(SECOND).unwrap(),
@@ -1466,7 +1523,7 @@ fn late_result_does_not_touch_a_replugged_device() {
         ..fast_timing()
     };
     let e = start_with(cfg(60), vec![Box::new(b)], Some(Box::new(hp.clone())), timing).unwrap();
-    let location = e.device(&id(1)).unwrap().description.info.location;
+    let location = e.device(&id(1)).unwrap().description.info.location.clone();
     assert_eq!(e.set_mode(&id(1), static_red()), Err(EngineError::Timeout));
 
     let events = e.subscribe();
@@ -2292,7 +2349,7 @@ fn reassert_reopens_a_device_removed_during_sleep() {
     .unwrap();
     e.set_direct(&id(1), vec![GREEN; 7]).unwrap();
     assert!(shows(&log, 1, &[GREEN; 7]));
-    let location = e.device(&id(1)).unwrap().description.info.location;
+    let location = e.device(&id(1)).unwrap().description.info.location.clone();
 
     // The removal of the sleep arrives before the resume broadcast.
     plugged.lock().clear();
@@ -2844,18 +2901,29 @@ fn faulted_device_whose_worker_does_not_stop_in_time_is_not_reopened_in_that_pas
 }
 
 #[test]
-fn faulted_release_only_covers_the_backends_of_the_pass() {
+fn an_arrival_only_concerns_the_backends_that_can_drive_it() {
     let log = Log::default();
     let s = spec(id(1), "A", DeviceKind::Light);
-    let a = FakeBackend::new("fam_a", vec![s.clone()], &log);
-    let mut other = FakeBackend::new("fam_b", vec![], &log);
-    other.bus = Bus::NvApi;
-    let e = engine(60, vec![Box::new(a), Box::new(other)]);
+    let mut a = FakeBackend::new("fam_a", vec![s.clone()], &log);
+    a.vendor = Some(0x1234);
+    let searches = Arc::clone(&a.contexts);
+    let e = engine(60, vec![Box::new(a)]);
     fault(&e, &s, 1);
-    // A pass over another bus leaves the faulted HID device and its worker alone.
-    Shared::detect_new(e.shared(), Some(Bus::NvApi));
-    assert!(entries(&log, "release").is_empty());
-    e.rescan();
+    let arrived = |bus, vid| HotplugEvent {
+        bus,
+        vid,
+        pid: 0x0001,
+        path: String::new(),
+        action: HotplugAction::Arrived,
+    };
+    // Another bus or another vendor: no search, and the faulted device and its worker are left alone.
+    for other in [arrived(Bus::NvApi, 0x1234), arrived(Bus::Hid, 0x4321)] {
+        Shared::detect_new(e.shared(), Some(&other));
+        assert_eq!(searches.lock().len(), 1, "{other:?}");
+        assert!(entries(&log, "release").is_empty());
+    }
+    Shared::detect_new(e.shared(), Some(&arrived(Bus::Hid, 0x1234)));
+    assert_eq!(searches.lock().len(), 2);
     assert_eq!(entries(&log, "release").len(), 1);
     assert_eq!(e.device(&id(1)).unwrap().status, DeviceStatus::Released);
     e.shutdown(SECOND);
@@ -3025,10 +3093,10 @@ fn initial_settings_reach_each_device_as_its_backend_finishes() {
         brightness: BTreeMap::from([(id(1), 50)]),
         ..cfg(30)
     };
-    let e = start_with(config, vec![Box::new(first), Box::new(slow)], None, fast_timing()).unwrap();
+    let e = start_with(config, vec![Box::new(slow), Box::new(first)], None, fast_timing()).unwrap();
     assert!(
         *saw_frame.lock(),
-        "device 1 was driven while the next backend was still detecting"
+        "device 1 was driven while the backend before its own was still detecting"
     );
     // The first frame already has the start brightness.
     assert_eq!(frames(&log, 1).first(), Some(&hex(&[Rgb::new(128, 0, 0); 7])));

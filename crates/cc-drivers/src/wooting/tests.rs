@@ -14,9 +14,6 @@ fn hid(pid: u16, usage_page: u16, serial: Option<&str>, path: &str) -> HidDevice
         usage_page,
         usage: 1,
         serial: serial.map(str::to_owned),
-        product: Some("Wooting 60HE (ARM)".to_owned()),
-        manufacturer: Some("Wooting".to_owned()),
-        release: 0x0100,
     }
 }
 

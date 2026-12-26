@@ -9,7 +9,7 @@ pub struct HidDeviceInfo {
     pub vid: u16,
     /// USB product id.
     pub pid: u16,
-    /// USB interface number, `-1` when unknown.
+    /// USB interface number (0 for a USB device with a single one), `-1` for a device on another bus.
     pub interface: i32,
     /// HID usage page of the top-level collection.
     pub usage_page: u16,
@@ -17,12 +17,6 @@ pub struct HidDeviceInfo {
     pub usage: u16,
     /// Serial number string, if the device reports a non-empty one.
     pub serial: Option<String>,
-    /// Product string, if non-empty.
-    pub product: Option<String>,
-    /// Manufacturer string, if non-empty.
-    pub manufacturer: Option<String>,
-    /// Device release number (bcdDevice).
-    pub release: u16,
 }
 
 /// Matcher for HID interfaces; `None` fields are wildcards, `vid` is always compared.
@@ -153,9 +147,6 @@ mod tests {
             usage_page,
             usage,
             serial: None,
-            product: None,
-            manufacturer: None,
-            release: 0,
         }
     }
 

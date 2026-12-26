@@ -117,8 +117,6 @@ pub(crate) struct Timing {
     pub backoff_max: Duration,
     /// Consecutive failures that fault a device.
     pub max_failures: u32,
-    /// How often the hot-plug thread checks for shutdown.
-    pub hotplug_poll: Duration,
     /// Resume notifications closer together than this start only one reassert (a wake usually sends two).
     pub resume_debounce: Duration,
     /// Wait after a resume before the first write, so USB devices can come back.
@@ -141,7 +139,6 @@ impl Default for Timing {
             backoff_base: Duration::from_millis(50),
             backoff_max: Duration::from_secs(5),
             max_failures: 10,
-            hotplug_poll: Duration::from_millis(100),
             resume_debounce: Duration::from_secs(5),
             resume_settle: Duration::from_secs(1),
             resume_retry: Duration::from_secs(5),

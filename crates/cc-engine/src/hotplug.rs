@@ -3,17 +3,17 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::mpsc;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use cc_core::{HotplugAction, HotplugHandle, HotplugSender};
+use cc_core::{Bus, HotplugAction, HotplugEvent, HotplugHandle, HotplugSender};
 use tracing::{debug, warn};
 
 use crate::engine::Shared;
 
 /// Something that delivers HID arrival/removal events and can list the HID paths present right now. The engine uses
-/// `cc_hid::hotplug::watch` and `cc_hid::enumerate`; tests inject both.
+/// `cc_hid::hotplug::watch` and `cc_hid::paths`; tests inject both.
 pub(crate) trait HotplugSource: Send {
     /// Starts delivering events to `tx` until the returned handle is stopped.
     fn watch(&mut self, tx: HotplugSender) -> Result<Box<dyn HotplugHandle>, String>;
@@ -38,9 +38,7 @@ impl HotplugSource for HidHotplugSource {
     }
 
     fn present_paths(&self) -> Result<Vec<String>, String> {
-        cc_hid::enumerate()
-            .map(|list| list.into_iter().map(|d| d.path).collect())
-            .map_err(|e| e.to_string())
+        cc_hid::paths().map_err(|e| e.to_string())
     }
 }
 
@@ -48,6 +46,8 @@ impl HotplugSource for HidHotplugSource {
 pub(crate) struct HotplugRuntime {
     handle: Box<dyn HotplugHandle>,
     stop: Arc<AtomicBool>,
+    /// Wakes the event thread to stop: without an event it sleeps.
+    wake: HotplugSender,
     thread: JoinHandle<()>,
     done: crossbeam_channel::Receiver<()>,
 }
@@ -56,6 +56,7 @@ impl HotplugRuntime {
     /// Subscribes via `source` and starts the event thread. Returns `None` (and logs) if either fails.
     pub(crate) fn start(mut source: Box<dyn HotplugSource>, shared: &Arc<Shared>) -> Option<Self> {
         let (tx, rx) = mpsc::channel();
+        let wake = tx.clone();
         let handle = match source.watch(tx) {
             Ok(h) => h,
             Err(e) => {
@@ -66,21 +67,18 @@ impl HotplugRuntime {
         let stop = Arc::new(AtomicBool::new(false));
         let thread_stop = Arc::clone(&stop);
         let weak = Arc::downgrade(shared);
-        let poll = shared.timing.hotplug_poll;
         let (done_tx, done) = crossbeam_channel::bounded(1);
         let spawned = std::thread::Builder::new()
             .name("cc-hotplug".into())
             .spawn(move || {
-                while !thread_stop.load(Ordering::Acquire) {
-                    let ev = match rx.recv_timeout(poll) {
-                        Ok(ev) => ev,
-                        Err(RecvTimeoutError::Timeout) => continue,
-                        Err(RecvTimeoutError::Disconnected) => break,
-                    };
+                while let Ok(ev) = rx.recv() {
+                    if thread_stop.load(Ordering::Acquire) {
+                        break;
+                    }
                     let Some(shared) = weak.upgrade() else { break };
                     debug!(?ev, "hot-plug event");
                     match ev.action {
-                        HotplugAction::Arrived => Shared::detect_new(&shared, Some(ev.bus)),
+                        HotplugAction::Arrived => Shared::detect_new(&shared, Some(&ev)),
                         HotplugAction::Removed => shared.handle_removal(&ev, source.as_ref()),
                     }
                 }
@@ -90,6 +88,7 @@ impl HotplugRuntime {
             Ok(thread) => Some(Self {
                 handle,
                 stop,
+                wake,
                 thread,
                 done,
             }),
@@ -106,6 +105,14 @@ impl HotplugRuntime {
     pub(crate) fn stop_within(self, timeout: Duration) {
         self.stop.store(true, Ordering::Release);
         self.handle.stop();
+        // What it says does not matter: the thread looks at `stop` first. It fails only if the thread has ended.
+        let _ = self.wake.send(HotplugEvent {
+            bus: Bus::Hid,
+            vid: 0,
+            pid: 0,
+            path: String::new(),
+            action: HotplugAction::Removed,
+        });
         // Disconnected means the thread ended without signalling (it panicked); joining is then immediate.
         if !matches!(
             self.done.recv_timeout(timeout),

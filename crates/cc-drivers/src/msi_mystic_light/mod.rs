@@ -133,11 +133,15 @@ impl Backend for MysticLightBackend {
         Bus::Hid
     }
 
+    fn drives_vendor(&self, vid: u16) -> bool {
+        DETECTORS.iter().any(|m| m.vid == vid)
+    }
+
     fn detect(&self, ctx: &DetectContext) -> Vec<Detected> {
         if !ctx.is_enabled(FAMILY) {
             return Vec::new();
         }
-        let devices = match cc_hid::enumerate() {
+        let devices = match cc_hid::enumerate(is_ours) {
             Ok(d) => d,
             Err(e) => {
                 tracing::warn!(target: "cc_drivers::msi", error = %e, "HID enumeration failed");
@@ -152,13 +156,15 @@ impl Backend for MysticLightBackend {
     }
 }
 
+/// Whether the detector table accepts this interface.
+fn is_ours(d: &HidDeviceInfo) -> bool {
+    DETECTORS.iter().any(|m| m.matches(d))
+}
+
 /// The enumerated interfaces the detector table accepts, with ids computed from enumeration data only
 /// (`DeviceId::hid`, plus an ordinal when several boards with the same vid/pid report no serial).
 pub fn candidates(devices: &[HidDeviceInfo]) -> Vec<Candidate> {
-    let matched: Vec<&HidDeviceInfo> = devices
-        .iter()
-        .filter(|d| DETECTORS.iter().any(|m| m.matches(d)))
-        .collect();
+    let matched: Vec<&HidDeviceInfo> = devices.iter().filter(|d| is_ours(d)).collect();
     let base_id = |d: &HidDeviceInfo| DeviceId::hid(d.vid, d.pid, d.serial.as_deref());
 
     let mut totals: HashMap<DeviceId, u32> = HashMap::new();

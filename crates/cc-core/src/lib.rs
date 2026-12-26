@@ -2,8 +2,7 @@
 //!
 //! This crate mirrors OpenRGB's `RGBController` semantics in idiomatic Rust: one flat color buffer per device,
 //! zones that index into it, and modes described by capability flags. A "direct" mode means per-LED static colors
-//! with no hardware effect running. Every data type is serde-serializable because the same values cross the Tauri
-//! IPC boundary as JSON and are stored in TOML profiles.
+//! with no hardware effect running. The data types are serde-serializable: profiles store them as TOML.
 //!
 //! Saving a look to a device's own memory (ADR 0001 #42) is part of the [`Controller`] trait, with its types in
 //! [`persist`]; the colour helpers for it ([`average_linear`], sRGB <-> linear) live in [`color`]. The "last good own

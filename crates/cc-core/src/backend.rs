@@ -143,6 +143,13 @@ pub trait Backend: Send + Sync {
     /// The transport this backend searches.
     fn bus(&self) -> Bus;
 
+    /// Whether a device of USB vendor `vid` can be one of this backend's. When one is plugged in that cannot, the
+    /// backend is not asked to search.
+    fn drives_vendor(&self, vid: u16) -> bool {
+        let _ = vid;
+        true
+    }
+
     /// Finds devices. Must skip families `ctx` disables and do no probing writes beyond what the reference
     /// implementation does for the same device.
     fn detect(&self, ctx: &DetectContext) -> Vec<Detected>;

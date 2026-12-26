@@ -25,7 +25,7 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let devices = match cc_hid::enumerate() {
+    let devices = match cc_hid::enumerate(|_| true) {
         Ok(d) => d,
         Err(e) => {
             eprintln!("HID enumeration failed: {e}");
