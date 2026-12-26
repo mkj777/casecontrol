@@ -1,12 +1,12 @@
 //! Read-only snapshots the engine hands out: device views, apply reports, detection failures.
 
+use std::sync::Arc;
+
 use cc_config::DeviceSetting;
 use cc_core::{DeviceDescription, DeviceError, DeviceId, ModeState, Rgb};
-use serde::Serialize;
 
 /// Whether the engine is driving a device.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(tag = "state", rename_all = "snake_case")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DeviceStatus {
     /// Under software control: CaseControl is outputting a setting (also at brightness 0).
     Active,
@@ -21,10 +21,10 @@ pub enum DeviceStatus {
 }
 
 /// Everything the UI needs to show one device.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeviceView {
-    /// Identity, layout and modes (reflects zone resizes).
-    pub description: DeviceDescription,
+    /// Identity, layout and modes (reflects zone resizes). Shared, so a view is cheap to take.
+    pub description: Arc<DeviceDescription>,
     /// Control status.
     pub status: DeviceStatus,
     /// What the device was last actually set to (recorded by its thread after the write), if anything.
@@ -32,6 +32,9 @@ pub struct DeviceView {
     /// The engine's colour buffer, one entry per LED. Starts with the device's own per-LED colours where its driver
     /// can read them (see `hardware`), else black.
     pub colors: Vec<Rgb>,
+    /// The engine drives the device with `colors`. True from the call on, while `status` and `setting` still say what
+    /// was before because the device has not been sent anything yet.
+    pub shows_colors: bool,
     /// What the device shows on its own (its hardware mode), as its driver read it, if it can (see
     /// `cc_core::Controller::hardware_mode`). This is what a released device shows, and what a brightness change
     /// adopts as the setting of a device that has none.
@@ -48,21 +51,21 @@ pub struct DeviceView {
 }
 
 /// What a takeover drives a device with (see [`DeviceView::takeover`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Takeover {
     /// The hardware mode it uses, or `None` for direct colours.
     pub mode_id: Option<u32>,
 }
 
 /// Master brightness (ADR 0001 #33).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LightingView {
     /// Master brightness in percent.
     pub master_brightness: u8,
 }
 
 /// One device a backend found but could not bring up.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DetectFailure {
     /// Family (backend) that found it.
     pub family: String,
@@ -74,7 +77,7 @@ pub struct DetectFailure {
 
 /// One device a request failed for: an entry of [`EngineHandle::apply`](crate::EngineHandle::apply), or a release of
 /// [`EngineHandle::release_all`](crate::EngineHandle::release_all).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApplyFailure {
     /// The device.
     pub id: DeviceId,
@@ -83,7 +86,7 @@ pub struct ApplyFailure {
 }
 
 /// Result of [`EngineHandle::apply`](crate::EngineHandle::apply).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ApplyReport {
     /// Devices the setting was sent to.
     pub applied: Vec<DeviceId>,
@@ -94,7 +97,7 @@ pub struct ApplyReport {
 }
 
 /// Result of [`EngineHandle::release_all`](crate::EngineHandle::release_all).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ReleaseReport {
     /// How many devices were driven (or being taken over) and are released now.
     pub released: usize,
@@ -103,8 +106,7 @@ pub struct ReleaseReport {
 }
 
 /// How [`EngineHandle::shutdown_with`](crate::EngineHandle::shutdown_with) leaves the devices (ADR 0001 #42).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ShutdownMode {
     /// Hand every device back to its own lighting (explicit Quit, installer, today's default).
     Release,
@@ -114,8 +116,7 @@ pub enum ShutdownMode {
 }
 
 /// Why a device was not saved to or restored (see [`PersistResult::Skipped`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SkipReason {
     /// The app hides the device (it is not controlled).
     Hidden,
@@ -149,8 +150,7 @@ pub enum SkipReason {
 
 /// What happened to one device in [`EngineHandle::persist_all`](crate::EngineHandle::persist_all) or
 /// [`EngineHandle::restore_saved`](crate::EngineHandle::restore_saved).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(tag = "result", rename_all = "snake_case")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PersistResult {
     /// Its memory was written (the look saved, or the backup written back).
     Written,
@@ -172,7 +172,7 @@ pub enum PersistResult {
 }
 
 /// One device's result in a [`PersistReport`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PersistEntry {
     /// The device.
     pub id: DeviceId,
@@ -183,7 +183,7 @@ pub struct PersistEntry {
 /// Result of [`EngineHandle::persist_all`](crate::EngineHandle::persist_all) and
 /// [`EngineHandle::restore_saved`](crate::EngineHandle::restore_saved), one entry per device considered, in id
 /// order.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PersistReport {
     /// Per-device results.
     pub devices: Vec<PersistEntry>,

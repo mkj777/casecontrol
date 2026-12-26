@@ -123,7 +123,7 @@ impl Default for EngineConfig {
 struct Slot {
     family: String,
     generation: u64,
-    description: DeviceDescription,
+    description: Arc<DeviceDescription>,
     status: DeviceStatus,
     setting: Option<DeviceSetting>,
     colors: Vec<Rgb>,
@@ -150,6 +150,7 @@ impl Slot {
             status: self.status.clone(),
             setting: self.setting.clone(),
             colors: self.colors.clone(),
+            shows_colors: matches!(self.want, Some(Want::Direct)),
             hardware: self.hardware.clone(),
             family: self.family.clone(),
             brightness,
@@ -199,6 +200,11 @@ impl Slot {
         self.want
             .as_ref()
             .map(|want| lighting::output_with(&self.description, self.off_mode, want, &self.colors, levels))
+    }
+
+    /// Whether CaseControl drives the device: from the first setting on, before the device has it.
+    fn is_driven(&self) -> bool {
+        !self.is_faulted() && (self.want.is_some() || self.status == DeviceStatus::Active)
     }
 
     fn is_faulted(&self) -> bool {
@@ -351,10 +357,13 @@ fn normalized_brightness(map: BTreeMap<DeviceId, u8>) -> BTreeMap<DeviceId, u8> 
         .collect()
 }
 
+/// Hears every event; dropped once it returns `false`.
+type Listener = Box<dyn Fn(&EngineEvent) -> bool + Send>;
+
 /// State shared by the handle, the device threads and the hot-plug thread.
 pub(crate) struct Shared {
     state: Mutex<State>,
-    subscribers: Mutex<Vec<Sender<EngineEvent>>>,
+    listeners: Mutex<Vec<Listener>>,
     backends: Vec<Box<dyn Backend>>,
     frame_interval_ns: AtomicU64,
     /// Set once shutdown starts: API calls are rejected, no events go out, detection stops adding devices.
@@ -374,6 +383,10 @@ pub(crate) struct Shared {
     next_generation: AtomicU64,
     /// See [`EngineConfig::device_memory_writes`].
     device_memory_writes: bool,
+    /// See [`EngineConfig::hotplug`].
+    watch_hotplug: bool,
+    /// See [`EngineConfig::resume`].
+    watch_resume: bool,
     pub(crate) timing: Timing,
 }
 
@@ -403,7 +416,7 @@ impl Shared {
         if self.is_closed() {
             return;
         }
-        self.subscribers.lock().retain(|s| s.send(ev.clone()).is_ok());
+        self.listeners.lock().retain(|heard| heard(&ev));
     }
 
     /// Called by a worker when its device's status changes (taken or released); emits `DeviceStateChanged` when it
@@ -531,7 +544,7 @@ impl Shared {
         }
         let name = desc.zones.get(zone).map(|z| (z.name.clone(), z.len));
         slot.hardware = hardware.filter(|h| desc.validate_state(h).is_ok());
-        slot.description = desc;
+        slot.description = Arc::new(desc);
         slot.colors = colors;
         if let Some((name, len)) = name {
             st.zone_sizes.entry(id.clone()).or_default().insert(name, len);
@@ -565,23 +578,22 @@ impl Shared {
         });
     }
 
-    /// Runs detection on every backend (or only those on `bus`), skipping devices already under control, and starts
-    /// the new ones. New devices get their pending setting.
-    pub(crate) fn detect_new(this: &Arc<Self>, bus: Option<Bus>) {
+    /// Runs detection on every backend (or only those `arrived` can belong to), skipping devices already under
+    /// control, and starts the new ones. New devices get their pending setting.
+    pub(crate) fn detect_new(this: &Arc<Self>, arrived: Option<&HotplugEvent>) {
         let _guard = this.detect_lock.lock();
         if this.is_closed() {
             return;
         }
         let disabled = this.state.lock().disabled_families.clone();
-        let in_pass = |backend: &dyn Backend| {
-            bus.is_none_or(|b| backend.bus() == b) && !disabled.contains(backend.name())
-        };
-        let families: HashSet<&str> = this
+        let backends: Vec<&dyn Backend> = this
             .backends
             .iter()
-            .filter(|b| in_pass(b.as_ref()))
-            .map(|b| b.name())
+            .map(AsRef::as_ref)
+            .filter(|b| arrived.is_none_or(|ev| b.bus() == ev.bus && b.drives_vendor(ev.vid)))
+            .filter(|b| !disabled.contains(b.name()))
             .collect();
+        let families: HashSet<&str> = backends.iter().map(|b| b.name()).collect();
         // Faulted devices are retried: a fresh controller replaces the faulted one. The faulted controller hands its
         // device back first (best effort), so the new one does not read our own output as the device's lighting. A
         // device whose old worker did not stop in time is left for a later pass.
@@ -597,7 +609,7 @@ impl Shared {
             let st = this.state.lock();
             DetectContext {
                 setting_pending: st.pending.keys().cloned().collect(),
-                disabled_families: disabled.clone(),
+                disabled_families: disabled,
                 skip: st
                     .devices
                     .iter()
@@ -609,46 +621,54 @@ impl Shared {
                 unreleased,
             }
         };
-        // Each backend's devices are added (and get their pending setting) as soon as that backend is done, so the
-        // first backends' devices are driven while the later ones are still probed (ADR 0001 #42).
-        for backend in &this.backends {
-            if this.is_closed() {
-                return;
+        // All backends search at the same time: they talk to different devices, and one that has to wait for an answer
+        // (a mouse that is asleep) holds up no other. Each backend's devices are added and driven as soon as it is
+        // done (ADR 0001 #42).
+        std::thread::scope(|scope| {
+            let ctx = &ctx;
+            for backend in &backends {
+                let search = move || Self::detect_with(this, *backend, ctx);
+                let thread = std::thread::Builder::new().name(format!("cc-find-{}", backend.name()));
+                if let Err(e) = thread.spawn_scoped(scope, search) {
+                    warn!(backend = backend.name(), error = %e, "no thread to search with; searching here");
+                    search();
+                }
             }
-            if !in_pass(backend.as_ref()) {
-                continue;
-            }
-            let mut found = Vec::new();
-            let mut failures = Vec::new();
-            for d in backend.detect(&ctx) {
-                match d {
-                    Detected::Device(ctrl) => found.push(ctrl),
-                    Detected::Failed {
+        });
+    }
+
+    /// One backend's part of a detection pass.
+    fn detect_with(this: &Arc<Self>, backend: &dyn Backend, ctx: &DetectContext) {
+        let mut found = Vec::new();
+        let mut failures = Vec::new();
+        for d in backend.detect(ctx) {
+            match d {
+                Detected::Device(ctrl) => found.push(ctrl),
+                Detected::Failed {
+                    family,
+                    location,
+                    error,
+                } => {
+                    warn!(%family, %location, %error, "device found but could not be brought up");
+                    failures.push(DetectFailure {
                         family,
                         location,
                         error,
-                    } => {
-                        warn!(%family, %location, %error, "device found but could not be brought up");
-                        failures.push(DetectFailure {
-                            family,
-                            location,
-                            error,
-                        });
-                    }
+                    });
                 }
             }
-            if !failures.is_empty() {
-                let mut st = this.state.lock();
-                st.failures.extend(failures);
-                let excess = st.failures.len().saturating_sub(MAX_FAILURES);
-                st.failures.drain(..excess);
+        }
+        if !failures.is_empty() {
+            let mut st = this.state.lock();
+            st.failures.extend(failures);
+            let excess = st.failures.len().saturating_sub(MAX_FAILURES);
+            st.failures.drain(..excess);
+        }
+        for ctrl in found {
+            if this.is_closed() {
+                return;
             }
-            for ctrl in found {
-                if this.is_closed() {
-                    return;
-                }
-                Self::add_device(this, backend.name().to_string(), ctrl);
-            }
+            Self::add_device(this, backend.name().to_string(), ctrl);
         }
     }
 
@@ -835,7 +855,7 @@ impl Shared {
             family,
             generation,
             colors,
-            description,
+            description: Arc::new(description),
             status: DeviceStatus::Released,
             setting: None,
             hardware,
@@ -1424,7 +1444,7 @@ impl Shared {
             .devices
             .iter()
             .filter(|(_, s)| !s.is_faulted())
-            .map(|(id, s)| (id.clone(), s.want.is_some() || s.status == DeviceStatus::Active))
+            .map(|(id, s)| (id.clone(), s.is_driven()))
             .collect();
         let mut report = ReleaseReport::default();
         for (id, driven) in ids {
@@ -1693,7 +1713,7 @@ impl Shared {
             }
         }
         drop(guard);
-        self.subscribers.lock().clear();
+        self.listeners.lock().clear();
         info!(devices = n, ?mode, elapsed = ?start.elapsed(), "engine shut down");
     }
 
@@ -1981,28 +2001,36 @@ impl fmt::Debug for EngineHandle {
 }
 
 /// Starts the engine: runs detection synchronously, starts one thread per device and, if `cfg.hotplug`, watches HID
-/// arrivals and removals.
+/// arrivals and removals. [`open`] and [`EngineHandle::begin`] in one.
 pub fn start(cfg: EngineConfig, backends: Vec<Box<dyn Backend>>) -> Result<EngineHandle, EngineError> {
-    let source: Option<Box<dyn HotplugSource>> = if cfg.hotplug {
-        Some(Box::new(crate::hotplug::HidHotplugSource))
-    } else {
-        None
-    };
-    let resume = cfg.resume;
-    let handle = start_with(cfg, backends, source, Timing::default())?;
-    if resume {
-        let rt = ResumeRuntime::start(handle.shared());
-        *handle.shared().resume.lock() = rt;
-    }
+    let handle = open(cfg, backends)?;
+    handle.begin();
     Ok(handle)
+}
+
+/// An engine that has not looked for devices yet. Everything works on it; its devices appear (as
+/// [`EngineEvent::DeviceAdded`]) while [`EngineHandle::begin`] finds them, so an app can show itself first.
+pub fn open(cfg: EngineConfig, backends: Vec<Box<dyn Backend>>) -> Result<EngineHandle, EngineError> {
+    open_with(cfg, backends, Timing::default())
 }
 
 /// [`start`] with an explicit hot-plug source and timing (tests inject both). `cfg.hotplug` and `cfg.resume` are
 /// ignored; tests call [`EngineHandle::reassert`] directly.
+#[cfg(test)]
 pub(crate) fn start_with(
     cfg: EngineConfig,
     backends: Vec<Box<dyn Backend>>,
     hotplug: Option<Box<dyn HotplugSource>>,
+    timing: Timing,
+) -> Result<EngineHandle, EngineError> {
+    let handle = open_with(cfg, backends, timing)?;
+    handle.look(hotplug);
+    Ok(handle)
+}
+
+fn open_with(
+    cfg: EngineConfig,
+    backends: Vec<Box<dyn Backend>>,
     timing: Timing,
 ) -> Result<EngineHandle, EngineError> {
     if !FPS_RANGE.contains(&cfg.frame_rate) {
@@ -2025,7 +2053,7 @@ pub(crate) fn start_with(
             default_color: cfg.default_color,
             dark_zones: cfg.dark_zones,
         }),
-        subscribers: Mutex::new(Vec::new()),
+        listeners: Mutex::new(Vec::new()),
         backends,
         frame_interval_ns: AtomicU64::new(interval_ns(cfg.frame_rate)),
         closed: AtomicBool::new(false),
@@ -2038,14 +2066,10 @@ pub(crate) fn start_with(
         hardware_state: Mutex::new(cfg.hardware_state),
         next_generation: AtomicU64::new(0),
         device_memory_writes: cfg.device_memory_writes,
+        watch_hotplug: cfg.hotplug,
+        watch_resume: cfg.resume,
         timing,
     });
-    Shared::detect_new(&shared, None);
-    if let Some(source) = hotplug {
-        let rt = HotplugRuntime::start(source, &shared);
-        *shared.hotplug.lock() = rt;
-    }
-    info!(devices = shared.state.lock().devices.len(), "engine started");
     Ok(EngineHandle {
         guard: Arc::new(Guard { shared }),
     })
@@ -2054,6 +2078,48 @@ pub(crate) fn start_with(
 impl EngineHandle {
     pub(crate) fn shared(&self) -> &Arc<Shared> {
         &self.guard.shared
+    }
+
+    /// Looks for devices, in this thread, and then watches for arrivals, removals and resumes as configured. Call it
+    /// once, after [`open`].
+    pub fn begin(&self) {
+        let source = self
+            .shared()
+            .watch_hotplug
+            .then(|| Box::new(crate::hotplug::HidHotplugSource) as Box<dyn HotplugSource>);
+        self.look(source);
+        let shared = self.shared();
+        if shared.watch_resume
+            && !shared.is_closed()
+            && let Some(rt) = ResumeRuntime::start(shared)
+        {
+            // Shutdown sets `closed` before it takes what is here.
+            let mut slot = shared.resume.lock();
+            if shared.is_closed() {
+                drop(slot);
+                rt.stop();
+            } else {
+                *slot = Some(rt);
+            }
+        }
+    }
+
+    fn look(&self, hotplug: Option<Box<dyn HotplugSource>>) {
+        let shared = self.shared();
+        Shared::detect_new(shared, None);
+        if let Some(source) = hotplug
+            && !shared.is_closed()
+            && let Some(rt) = HotplugRuntime::start(source, shared)
+        {
+            let mut slot = shared.hotplug.lock();
+            if shared.is_closed() {
+                drop(slot);
+                rt.stop_within(Duration::from_millis(100));
+            } else {
+                *slot = Some(rt);
+            }
+        }
+        info!(devices = shared.state.lock().devices.len(), "engine started");
     }
 
     /// Every controlled device, sorted by kind, then name (then id).
@@ -2071,6 +2137,17 @@ impl EngineHandle {
     pub fn device(&self, id: &DeviceId) -> Option<DeviceView> {
         let st = self.shared().state.lock();
         st.devices.get(id).map(|s| st.view(id, s))
+    }
+
+    /// Whether CaseControl drives the device, from the first setting on: its status stays `Released` until the device
+    /// has been sent something. `false` for a faulted one.
+    pub fn is_driven(&self, id: &DeviceId) -> bool {
+        self.shared()
+            .state
+            .lock()
+            .devices
+            .get(id)
+            .is_some_and(Slot::is_driven)
     }
 
     /// Devices backends found but could not bring up (most recent last, bounded).
@@ -2295,10 +2372,16 @@ impl EngineHandle {
     /// A new receiver of every [`EngineEvent`] from now on. Receivers that are dropped are forgotten.
     pub fn subscribe(&self) -> Receiver<EngineEvent> {
         let (tx, rx) = crossbeam_channel::unbounded();
-        if !self.shared().is_closed() {
-            self.shared().subscribers.lock().push(tx);
-        }
+        self.listen(move |ev| tx.send(ev.clone()).is_ok());
         rx
+    }
+
+    /// Calls `heard` for every event from now on, in the thread where it happens, until it returns `false` or the
+    /// engine is shut down. It must return at once and must not call the engine.
+    pub fn listen(&self, heard: impl Fn(&EngineEvent) -> bool + Send + 'static) {
+        if !self.shared().is_closed() {
+            self.shared().listeners.lock().push(Box::new(heard));
+        }
     }
 
     /// Stops hot-plug, releases every Active device (each within its share of `timeout`), joins the device threads

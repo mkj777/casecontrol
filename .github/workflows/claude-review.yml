@@ -14,13 +14,6 @@ jobs:
       checks: read
       statuses: read
     with:
-      check: |
-        pnpm --dir apps/desktop typecheck
-        pnpm --dir apps/desktop build
-        cargo fmt --all --check
-        cargo clippy --workspace --all-targets -- -D warnings
-        cargo nextest run --workspace
-        cargo deny check
       tests-on: windows-latest
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}

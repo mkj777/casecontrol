@@ -8,7 +8,7 @@
 //! [`HotplugEvent`] per burst carrying the last action and link seen.
 //!
 //! The link in [`HotplugEvent::path`] is lower-cased before it is sent. `HidDeviceInfo::path`
-//! from the `hidapi` backend is *not* normalised and comes back in mixed case (for example
+//! is *not* normalised and comes back in mixed case (for example
 //! `\\?\HID#VID_046D&PID_0A78&MI_02&Col03#a&39103f03&0&0002#{4d1e55b2-...}`). Windows device
 //! paths are case-insensitive, so compare the two with `eq_ignore_ascii_case`, never with `==`,
 //! and pass `HidDeviceInfo::path` to [`open`](crate::open) unchanged. [`parse_symbolic_link`]

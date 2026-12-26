@@ -1,8 +1,10 @@
 # Architecture (v1)
 
-Target: Windows 11, x86_64. One process. Rust workspace plus a Tauri 2 desktop app with a Vue 3 frontend.
+Target: Windows 11, x86_64. One process, one Win32 window, no web view and no UI framework: a Rust workspace whose
+app draws its interface itself (ADR 0001 #49).
 Design goals in priority order: never damage hardware, never interfere with FanControl or other tools, no
-network except the signed auto-update, no admin, low idle cost, a backend boundary that admits SMBus/PawnIO later.
+network except the signed auto-update, no admin, nothing used while nothing happens, a backend boundary that admits
+SMBus/PawnIO later.
 
 ## Workspace layout
 
@@ -10,26 +12,28 @@ network except the signed auto-update, no admin, low idle cost, a backend bounda
 Cargo.toml                 workspace, shared [workspace.dependencies], lints
 crates/
   cc-core/                 device model, traits, ids, errors, events (no I/O, no Windows deps)
-  cc-hid/                  HidTransport trait; hidapi backend; fake/transcript transport; Windows hot-plug
+  cc-hid/                  HidTransport trait on Windows' own HID calls; fake/transcript transport; hot-plug
   cc-nvapi/                dynamic NvAPI binding (nvapi64.dll via nvapi_QueryInterface), Illumination API
   cc-drivers/              device drivers behind feature flags: msi_mystic_light, wooting, logitech, nvidia_illumination
   cc-conflicts/            conflicting-software catalog (TOML, embedded), scanners, opt-in actions
-  cc-system/               Windows glue: Task Scheduler tasks, session-end flags, cross-session lock, identity, ACLs
+  cc-system/               Windows glue: Task Scheduler tasks, session-end flags, one instance, cross-session lock,
+                           identity, ACLs, one HTTPS request
   cc-config/               settings and profiles (TOML in %APPDATA%\CaseControl), paths, migration
   cc-engine/               runtime: detection, per-device worker threads, frame scheduler, profiles, event bus
+  cc-ui/                   the native interface toolkit: window, layout, drawing, text, controls, tray, screen readers
+  cc-demo/                 sample devices, profiles and programs for trying and photographing the app; never released
 apps/
-  desktop/                 Tauri 2 app
-    src-tauri/             tauri commands, tray, logon task, session end, single instance, logging setup,
-                           the --apply-at-boot and --uninstall-cleanup modes
-    src/                   Vue 3 + TypeScript + Vite (pnpm)
+  desktop/                 the app: pages, tray, start, exit, logon task, updates, and the modes without a window
+    installer/             the NSIS script of the setup
+scripts/                   check.sh (everything CI checks), installer.sh, drive.ps1 (tries the app)
 docs/                      research, decisions, this file
 reference/openrgb/         copied GPLv2 sources used as protocol reference
-.github/workflows/ci.yml
 ```
 
 Dependency direction: `cc-core` <- `cc-hid`, `cc-nvapi`, `cc-config`, `cc-conflicts` <- `cc-drivers` <- `cc-engine` <- `apps/desktop`;
-`cc-system` (no internal dependencies) <- `cc-conflicts`, `apps/desktop`.
+`cc-system` (no internal dependencies) <- `cc-conflicts`, `apps/desktop`; `cc-ui` (no internal dependencies) <- `apps/desktop`.
 `cc-core` compiles on any OS so model tests run anywhere; everything Windows-specific sits behind `#[cfg(windows)]`.
+`cc-ui` and the app are for Windows only.
 
 ## Core model (`cc-core`)
 
@@ -99,6 +103,7 @@ pub trait Controller: Send {
 pub trait Backend: Send + Sync {
     fn name(&self) -> &'static str;
     fn bus(&self) -> Bus;
+    fn drives_vendor(&self, vid: u16) -> bool;                // can a newly plugged in device be one of this backend's?
     fn detect(&self, ctx: &DetectContext) -> Vec<Detected>;   // Detected = (DeviceInfo, Box<dyn Controller>) or an error record
     fn subscribe_hotplug(&self, tx: Sender<HotplugEvent>) -> Option<HotplugHandle>;
 }
@@ -122,18 +127,26 @@ pub trait HidTransport: Send {
     fn get_feature_report(&mut self, buf: &mut [u8]) -> Result<usize, HidError>;  // buf[0] = report id on entry
 }
 pub struct HidMatch { vid: u16, pid: Option<u16>, interface: Option<i32>, usage_page: Option<u16>, usage: Option<u16> }
-pub struct HidDeviceInfo { path, vid, pid, interface, usage_page, usage, serial, product, manufacturer }
-pub fn enumerate() -> Vec<HidDeviceInfo>;                       // hidapi, one pass, cached per detection run
-pub fn open(path) -> Result<Box<dyn HidTransport>>;             // hidapi default = FILE_SHARE_READ|WRITE, never exclusive
+pub struct HidDeviceInfo { path, vid, pid, interface, usage_page, usage, serial }
+pub fn paths() -> Vec<String>;                                  // every interface present; asks Windows only
+pub fn enumerate(wanted: impl Fn(&HidDeviceInfo) -> bool) -> Vec<HidDeviceInfo>;  // serial numbers only of what `wanted` picks
+pub fn open(path) -> Result<Box<dyn HidTransport>>;             // FILE_SHARE_READ|WRITE, never exclusive
 pub struct FakeTransport { script: Vec<Exchange> }               // asserts byte-exact writes, replays reads; for tests
 pub fn watch_hotplug(tx) -> HotplugHandle;                      // windows: CM_Register_Notification(GUID_DEVINTERFACE_HID), debounced 500 ms
 pub fn power::watch(tx) -> PowerWatch;                          // windows: PowerRegisterSuspendResumeNotification, Suspend / Resume events
 pub struct NamedMutexGuard;                                     // Global\<name> acquire/release, for CorsairLink-style guards (unused in v1 drivers, present for the tier)
 ```
 
-`hidapi` with the `windows-native` feature (pure Rust, no C toolchain; it lacks `get_input_report`, which none of the
-four reference drivers use, verified by grep over `reference/openrgb/`). Reads block on the device thread only. Hot-plug triggers a rescan
-of the affected vid/pid only, not a full re-detection, so devices already open are untouched.
+Listing and I/O call Windows directly (`CM_Get_Device_Interface_ListW`, `HidD_*`, overlapped `ReadFile` and
+`WriteFile`); the `hidapi` crate used before asked every device in the PC for its names each time it was set up or asked
+for a list, half a second a time. Windows itself knows vendor, product and usages; only a serial number has to be asked
+of the device (a USB transfer of up to 20 ms), and each driver has that done for its own interfaces alone. There is no
+`get_input_report`, which none of the four reference drivers use (verified by grep over `reference/openrgb/`). Reads
+block on the device thread only.
+
+Hot-plug starts a detection pass of the backends that drive the vendor of the new device, and of no others; devices
+already open are untouched. On the owner's PC a pass over all four backends takes 0.4 s (0.1.4: 2.5 s), nearly all of it
+the G560 answering some thirty questions.
 
 ## Drivers (`cc-drivers`)
 
@@ -153,18 +166,19 @@ re-plug of the device while the app runs (hot-plug, profile re-association by `D
 
 ## Engine (`cc-engine`)
 
-- `Engine::start(config) -> EngineHandle`. Runs detection once, then owns one worker thread per controller with a
-  bounded command channel (`SetDirect`, `SetZone`, `SetMode`, `Resize`, `Save`, `Release`, `Shutdown`, `Persist`,
+- `open(config, backends) -> EngineHandle` gives an engine without devices, `EngineHandle::begin` looks for them in the
+  calling thread (`start` is both in one); so the app shows its window first and the devices appear in it as they are
+  found. Then it owns one worker thread per controller with a bounded command channel (`SetDirect`, `SetZone`, `SetMode`, `Resize`, `Save`, `Release`, `Shutdown`, `Persist`,
   `Restore`).
 - Early apply (ADR 0001 #42): `EngineConfig::initial_settings` (the visible active profile's device settings) are
   the pending settings before the first detection, and `EngineConfig::brightness` carries the profile's start
-  brightness, so the first output already has it. Detection adds each backend's devices as soon as that backend is
-  done (in `all_backends` order: MSI first), so the MSI board is driven while Wooting, Logitech and NVIDIA are still
-  probed; detection order and fault handling are unchanged. `DetectContext::setting_pending` names the devices about
-  to be driven, so a driver skips restoring an old look at open for them (Mystic Light).
+  brightness, so the first output already has it. All backends search at the same time, each in a thread of its own,
+  and a backend's devices are added and driven as soon as it is done, so one that answers slowly holds up no other.
+  `DetectContext::setting_pending` names the devices about to be driven, so a driver skips restoring an old look at
+  open for them (Mystic Light).
 - Frame scheduler: when a profile or live color edit is active, coalesces updates to at most `frame_rate` Hz
   (default 30) per device; keep-alive timer per device from `DeviceDescription.keepalive`.
-- Hot-plug: `HotplugEvent` -> targeted re-detect -> `EngineEvent::DeviceAdded/Removed`.
+- Hot-plug: `HotplugEvent` -> detection by the backends that drive its vendor -> `EngineEvent::DeviceAdded/Removed`.
 - Brightness (ADR 0001 #33, #35): a device brightness per device and a master brightness (0-100 %) scale what goes
   to the device (direct colours, or a hardware mode's brightness parameter inside its range); the stored settings
   stay unscaled. Brightness 0 is the off state: black in direct colours, in a hardware mode the device's "Off" mode,
@@ -182,8 +196,7 @@ re-plug of the device while the app runs (hot-plug, profile re-association by `D
   Per-LED white levels (ADR 0001 #41): instead of colour controls, the device view shows one level slider (0-100 %)
   per visible brightness-only LED (labelled with the zone name, plus the LED name in a zone with several LEDs), also
   for the brightness-only zones of a mixed device. A level is stored as a grey in the direct colours
-  (`Rgb::white_level(p)` = `round(p * 255 / 100)` per channel; read back with `Rgb::level_percent`; the frontend
-  mirrors both in `lib/color.ts`), so it goes through `set_direct` into the `DeviceSetting::Direct` of the active
+  (`Rgb::white_level(p)` = `round(p * 255 / 100)` per channel; read back with `Rgb::level_percent`), so it goes through `set_direct` into the `DeviceSetting::Direct` of the active
   profile like any colour edit and survives restarts. The device brightness (and master brightness) scale these greys
   as usual. The NVIDIA Illumination driver writes each zone's own brightness from its LED's intensity
   (`round(intensity * 100 / 255)`: direct colours always use the full mode brightness; only a "Direct" mode state
@@ -200,7 +213,7 @@ re-plug of the device while the app runs (hot-plug, profile re-association by `D
   NVIDIA description has a direct mode or a per-LED mode). A mode-wide colour counts only with room for at least one
   colour. Changing the default colour does not repaint driven devices. `DeviceView::takeover` (`{ mode_id } | null`)
   reports what a takeover uses (what the device is driven with now, else the choice above; `mode_id` null for direct
-  colours, the whole field null when nothing fits or the device is faulted), so the frontend does not repeat the
+  colours, the whole field null when nothing fits or the device is faulted), so the interface does not repeat the
   choice. `release_all` returns a `ReleaseReport { released, failed }`: `released` counts the devices that
   were driven (or being taken over) before.
 - Dark zones (ADR 0001 #26): the app's hidden zones (`EngineConfig::dark_zones`, `EngineHandle::set_dark_zones`)
@@ -268,17 +281,18 @@ re-plug of the device while the app runs (hot-plug, profile re-association by `D
   zone averaged in linear light (`cc_core::average_linear`; hidden and empty zones `None` = left as stored), a
   hardware mode exactly (its brightness parameter already scaled), brightness 0 as `PersistLook::Off`. Per device, in
   the worker: no stored backup yet -> the driver's `saved_state_backup()` is stored first (none: skipped
-  "original_unknown"; store failed: nothing written); at most 20 writes per device and day (`DAILY_SAVE_CAP`);
-  `persist_look(look, last_fingerprint)` returns `Written { fingerprint }` (recorded with the day's count and the
+  as `OriginalUnknown`; store failed: nothing written); at most 20 writes per device and day (`DAILY_SAVE_CAP`);
+  `persist_look` (with the last fingerprint) returns `Written { fingerprint }` (recorded with the day's count and the
   new own lighting, logged) or `Unchanged`. Devices are done one after another, each with an equal share of what is
-  left of the timeout (the rest are skipped "time_budget"), so the call fits Windows' 5 s session-end limit together
+  left of the timeout (the rest are skipped as `TimeBudget`), so the call fits Windows' 5 s session-end limit together
   with `shutdown_with`. `persist_all` drops pending restores. `EngineHandle::restore_saved(timeout)` writes every
   stored backup back (`restore_saved_state`, which validates first), drops it on success and re-sends a driven
   device's current output; an absent or faulted device is marked `pending_restore` and restored when it next connects
-  (before its pending setting). The report lists per device `written`, `unchanged`, `skipped { reason }` (`hidden`,
-  `faulted`, `not_capable`, `not_driven`, `nothing_to_save`, `original_unknown`, `daily_cap`, `no_backup`, `absent`,
-  `time_budget`) or `failed { error }`.
-- Event bus (`tokio::sync::broadcast` or crossbeam) consumed by the Tauri layer and re-emitted as Tauri events.
+  (before its pending setting). The report lists per device what happened (`PersistResult`: written,
+  unchanged, skipped with a `SkipReason`, failed with the error, or not confirmed in time).
+- Events: `EngineHandle::listen` calls the app in the thread where something happens (it only wakes the window),
+  `subscribe` gives a channel. No thread of the engine wakes up while no device has anything to do: workers, hot-plug
+  and resume wait without a time limit.
 
 ### Sleep and resume
 
@@ -323,7 +337,7 @@ re-plugged device still starts undriven.
   and terminations refused for lack of rights run afterwards in **one** elevated invocation of the app's own
   executable (`--elevated-actions <request.json>`, `ShellExecuteExW` with `runas`, owned by the main window), so one
   click causes at most one UAC prompt. Processes are only ended in the app's own Windows session. `main` enters this
-  helper mode before Tauri, the single-instance guard, the engine or any logging setup. The helper accepts only
+  helper mode before the single-instance guard, the engine or any logging setup. The helper accepts only
   `...\CaseControl\elevated\request-<n>-<n>.json` with no link or reparse point in its path, reads at most 64 KiB
   (64 actions), runs a fresh scan, refuses HKCU writes and every action the scan does not tie to the named catalog
   entry or session, runs the rest through the service control manager and the registry (no shell), and writes the
@@ -368,12 +382,13 @@ The one new home for Windows `unsafe` besides the crates listed under Security p
   ours: principal, a single exec action with CaseControl's exe file name and the kind's argument) and `task_state`
   (Missing / Matches / Differs, e.g. a stale exe path / Foreign). `is_apply_at_boot_invocation` matches
   `<exe> --apply-at-boot` exactly. No `schtasks.exe`, no shell.
-- `session_end`: `install(hwnd)` subclasses the given top-level window of the calling thread and tao's
-  `Tao Thread Event Target` window (found with `EnumThreadWindows`), records the `lParam` of `WM_QUERYENDSESSION` /
-  `WM_ENDSESSION` in an atomic and always calls `DefSubclassProc`; `current()` combines it with
-  `GetSystemMetrics(SM_SHUTTINGDOWN)` into `SessionEnd::{NotEnding, SignOut, ShutdownOrRestart, CloseApp, Unknown}`
-  (pure `classify`: `CLOSEAPP` first, then `LOGOFF`, a cancelled end is forgotten, ending without a message is
+- `session_end`: the window hands every `WM_QUERYENDSESSION` / `WM_ENDSESSION` to `record`; `current()` combines what was
+  recorded with `GetSystemMetrics(SM_SHUTTINGDOWN)` into `SessionEnd::{NotEnding, SignOut, ShutdownOrRestart, CloseApp,
+  Unknown}` (pure `classify`: `CLOSEAPP` first, then `LOGOFF`, a cancelled end is forgotten, ending without a message is
   `Unknown`).
+- `instance`: one app per user. The names and the message are those of `tauri-plugin-single-instance`, which releases up
+  to 0.1.4 used, so an old and a new version understand each other during an update.
+- `http`: one HTTPS GET through WinHTTP (the system's proxy, certificates and TLS), for the updater.
 - `lock`: `DeviceLock` is the named mutex `Global\CaseControl-Devices-<SID>` with the DACL
   `D:P(A;;GA;;;<SID>)(A;;GA;;;SY)`; `try_acquire` / `acquire_with_timeout` return `Acquired` / `Busy` /
   `HeldBySomeoneElse` (opening failed with access denied: another account created the name). The guard is not
@@ -396,7 +411,7 @@ The one new home for Windows `unsafe` besides the crates listed under Security p
 ADR 0001 #38) and `device-memory.toml` (the save-to-devices records, #42), both bound to the machine; see Engine. The
 old roaming `hardware-state.toml` (what released builds wrote) is migrated while the new one is missing, only its
 `unreleased` and `own_lighting` (device-memory tables in it are ignored), and left in place. Logs in
-`%LOCALAPPDATA%\CaseControl\logs`.
+`%LOCALAPPDATA%\CaseControl\logs`, one file per day (`CASECONTROL_LOG` sets the level).
 Settings: `autostart`, `start_minimized`, `frame_rate`, `detectors.<family> = true|false`, `conflicts.check_openrgb_port`,
 `conflicts.dont_ask` (catalog ids the start dialog no longer asks about), `conflicts.previous_start_types` (service name
 -> start type before CaseControl set it to Manual), `last_profile`. The switches of ADR 0001 #42 are top-level fields,
@@ -426,78 +441,77 @@ Profiles (ADR 0001 #24, #33, #40):
   of profiles. Device brightness changes that versions before ADR 0001 #40 kept in the settings are laid over the
   active profile on the next start, saved into it and cleared.
 
+## Interface toolkit (`cc-ui`)
+
+What the app needs of a UI framework and nothing else; every module says in its first lines how it works.
+
+- **Window** (`window`): one hidden top-level window for the whole life of the process. It owns the tray icon and hears
+  about the end of the session. Windows keeps its frame (shadow, corners, resizing, snapping), the title bar is part of
+  the page. Everything needed to draw exists only while the window is on screen; hiding it frees all of it and gives
+  the memory back.
+- **Description** (`ui`, `widgets`): the app describes its whole window as boxes (`View::view`), once for every input
+  that changes something and once more when the app reacted to it. There is no second copy of the state that could get
+  out of step. A description takes well under a millisecond.
+- **Drawing** (`layout`, `paint`, `scene`, `canvas`, `text`, `icon`): boxes become drawing steps; the window is divided
+  into 64 px cells, and only cells whose steps changed are drawn, in strips of 64 rows, on the CPU. DirectWrite shapes
+  the text and gives the glyphs' ClearType masks. No graphics driver, no video memory, no picture of the whole window.
+  Measured on the same scene (1375 x 900 device pixels, 60 cards) before choosing it:
+
+  | | First picture | Later full picture | Private memory | Video memory |
+  |---|---|---|---|---|
+  | CPU and DirectWrite (chosen) | 13 ms | 3.8 ms | 6 MB | 0 |
+  | Direct2D in software | 28 ms | 5.4 ms | 16 MB | 0 |
+  | Direct3D 11 in software (WARP), Direct2D, DirectComposition | 29 ms | 3.1 ms | 12 MB | 0 |
+  | Direct3D 11 on the graphics card, Direct2D, DirectComposition | 173 ms | 3.1 ms | 18 MB | 24 MB |
+
+- **Time:** no timer and no frame without a reason. The exceptions end by themselves: a tooltip's delay, a toast, a
+  blinking text cursor (for 5 s).
+- **Screen readers** (`a11y`): the boxes with a name or a text through AccessKit, which starts only when a program asks.
+- **Tests** (`stage`): a window that is only memory. A test clicks and types by the names of the controls, and can take
+  a picture.
+
 ## Desktop app (`apps/desktop`)
 
-- Tauri 2, features `tray-icon`; plugins: `tauri-plugin-single-instance`, `tauri-plugin-updater` (see Updates),
-  `tracing` to a rolling log file. Autostart is a Task Scheduler logon task (see "Colours across shutdown, sign-out and
-  start"); `tauri-plugin-autostart` is gone. CSP strict, no remote URLs, `dangerousRemoteDomainIpcAccess` empty.
-- Close hides to tray; tray menu: Show, Apply profile submenu, Release devices, Quit.
-- Command line (parsed by `LaunchArgs::parse`; exact matches, unknown arguments ignored): `--hidden` starts with the
-  window hidden (the logon task passes it). `--quit` asks a running instance to shut down: the single-instance
-  plugin decides inside `tauri::Builder::build`, before the window, tray, engine or device detection exist (they start
-  in the setup hook, which only `App::run` runs). With an instance running, the second process forwards its argv and
-  exits there; the running instance's callback calls `shutdown()` (devices released once, then exit) before the
-  forward returns, so the `--quit` process usually ends after the release. With none running, `run()` releases the
-  single-instance lock and returns without running the app (exit code 0). `--quit-for-uninstall` is the uninstaller's
-  variant: the running instance releases its devices without saving to them and exits without installing a pending
-  update (`shutdown_for_uninstall`, `AppState::shutdown_engine_for_uninstall`). `main` handles three modes before
-  `run()` (no Tauri, no single-instance guard): `--elevated-actions` (see Conflicts), `--apply-at-boot` (exact
+- **Start** (`lib.rs`): settings and profile names are read, the window is shown, and beside it the keeper thread
+  (`core.rs`) opens the engine and looks for the devices. The window's thread never waits for a device, a file or
+  another program: that is a `Core::job`, a thread that does one thing, sends the result to the window and ends.
+- **Closing** hides the window; the process stays in the notification area with its menu (Show, the profiles, Release
+  devices, Quit) and does nothing until something happens.
+- **Outside world** (`world.rs`): the folders, the account, the devices, the tasks, autostart entries, other programs and
+  administrator rights are reached only through this module; a test refuses the direct way. In a build with the cargo
+  feature `demo`, and in every test, all of it is the sample world of `cc-demo`: nothing real is read or changed,
+  whatever mode is started.
+- **Command line** (`LaunchArgs::parse`; exact matches, unknown arguments ignored): `--hidden` starts without showing the
+  window (the logon task passes it). `--quit` asks a running instance to shut down and never opens a device itself.
+  `--quit-for-uninstall` is the uninstaller's variant: devices released without saving to them, no pending update
+  installed. A second start hands its command line to the running instance and ends. `main` handles four modes before
+  any of that: `--fetch` (one HTTPS request, see Updates), `--elevated-actions` (see Conflicts), `--apply-at-boot` (exact
   `[exe, flag]`) and `--uninstall-cleanup` (exact `[exe, flag]` or `[exe, flag, --no-prompt]`), see below. A command
   line that names `--apply-at-boot` or `--uninstall-cleanup` in any other form (any case, also inside a longer
   argument) exits with code 2 before anything starts (`boot::malformed_mode_invocation`), and the window refuses to
   start in session 0 (`refuse_session_zero`, exit code 2).
-- Commands: `list_devices`, `set_direct`, `set_zone`, `set_mode`, `resize_zone`, `save_to_hardware`, `release_device`,
-  `release_all`, `connect_all`, `set_device_brightness`, `set_master_brightness`, `rescan`, `set_device_hidden`, `set_zone_hidden`, `list_profiles/apply_profile/
-  create_profile/duplicate_profile/rename_profile/delete_profile`, `scan_conflicts`, `startup_conflicts`, `resolve_conflicts`, `close_program`,
-  `set_autostart`, `set_dont_ask`, `get_settings/set_settings`, `set_apply_before_sign_in`, `set_save_to_devices`,
-  `set_default_color`, `update_status`, `check_for_updates`, `install_update` (see Updates). Shapes that changed with ADR 0001
-  #36: `release_all`
-  returns `{ released: number, failed: { id, error }[] }` (the frontend shows "N devices released" when `released`
-  is above 0); `get_settings` / `set_settings` carry `default_color` (`"#RRGGBB"`) in the view and the patch;
-  `set_default_color(color, persist) -> "#RRGGBB"` sets the default colour like the brightness commands: live in
-  the engine while the picker is dragged (`persist = false`), saved with the final value (`persist = true`; on a
-  failed save the engine goes back to the saved colour); `connect_all` and `set_device_brightness` take over with the
-  default colour as above; `DeviceView` carries `takeover`; `set_zone_hidden` hands the hidden zones to the engine
-  before saving (the engine re-masks a device it drives itself). Hiding a driven device (`set_device_hidden`) releases it; the frontend shows
-  "Device released" when the device was Active before. Events: `device-added` (`DeviceInfo`),
-  `device-removed` (`{ id }`), `device-faulted` (`{ id, error }`), `device-state-changed`
-  (`{ id, active, state: ModeState | null }`: `active` is whether CaseControl drives the device now, `state` the
-  hardware mode it was switched to when that was the change), `devices-changed` (no payload), `profiles-changed`,
-  `conflicts-updated`, `startup-conflicts`, `update-status` (`UpdateView`, see Updates).
-- Conflicts at start (ADR 0001 #31): after setup (also with `--hidden`) a background thread scans; device control is
+- **What the pages can do** is in `commands.rs`: every change to a device, a profile or a setting, with the checks that
+  keep hidden devices and zones dark. Brightness and the fallback colour go live while dragging and are saved with the
+  final value; when saving fails, the engine goes back to the saved one.
+- **Conflicts at start** (ADR 0001 #31): once the devices were found (also with `--hidden`) a job scans; device control is
   already running. RGB suites that affect a detected, non-hidden device, are not in `conflicts.dont_ask` and have
-  something to close or an autostart item that is on form the start dialog model. If it is not empty the window is
-  shown and `startup-conflicts` sent; the frontend also asks for it with `startup_conflicts` on mount. The dialog
-  offers per program "Close now" and "Turn off autostart" (preselected) and "Don't ask again"; Proceed sends one
-  `resolve_conflicts` (at most one UAC prompt) and shows per-action results. While a dialog program still starts
-  with Windows, the shell shows a warning notice that reopens the dialog. Vendor tools appear only on the Conflicts
-  page, which offers End process / Stop service (`close_program`), Turn off / Re-enable autostart and the
-  "Don't ask again" switch.
-- Frontend: Vue 3 + TS + Vite, pnpm, `@tauri-apps/api`. English UI. Pages: Lighting (the devices overview,
-  `/lighting`; called Devices until ADR 0001 #37), Conflicts, Settings. Profiles are picked and managed in a
-  dropdown in the Lighting toolbar (ADR 0001 #40); the Profiles page is gone.
-  Lighting toolbar (ADR 0001 #41): on the left (PageHeader slot `controls`) the profile dropdown, one takeover
-  button, Show hidden and Rescan; on the right (slot `actions`) All brightness, then the fallback colour circle with
-  its "?" tooltip. The takeover button reads "Take over all" (runs `connect_all`) while a released, non-hidden device
-  can still be taken over (its `takeover` is not null), otherwise "Release all" (runs `release_all`, toast "N devices
-  released", "Releasing…" while it runs, disabled while no device is Active); a running action keeps its label until
-  it ends, and all labels share one grid cell so the button keeps the width of the longest. The right group is the
-  flexible one (PageHeader `flexActions`): All brightness shrinks to its minimum before anything wraps, then the
-  right group moves to a second row (kept at the right edge); below 964 px window width the left group takes the
-  first row on its own and wraps. The colour popover and the "?" tooltip open right aligned (`align="end"`), and a
-  closed tooltip takes no space, so nothing runs past the page edge.
-  Visual direction: dark and spacious, few large elements, device preview in focus (ADR 0001 #15); components from
-  the design system (`docs/design-system.md`, ADR 0001 #30).
+  something to close or an autostart item that is on form the start dialog. If it is not empty the window is shown with
+  it. The dialog offers per program "Close now" and "Turn off autostart" (preselected) and "Don't ask again"; Proceed
+  runs everything with at most one UAC prompt and shows what came of it. While a program of the dialog still starts with
+  Windows, a warning notice reopens the dialog. Vendor tools appear only on the Conflicts page.
+- **Pages** (`ui/`): Lighting (the overview, and each device), Conflicts, Settings. English. Rules and look are in
+  `docs/design-system.md`. The device page shows what was asked for until the device has it, so older news from the
+  device never moves a control back.
 
 ### Colours across shutdown, sign-out and start (ADR 0001 #42)
 
-- **Exit decision** (`power.rs`, `AppState::shutdown_engine`, exactly once per process). The setup hook installs
-  `cc_system::session_end` on the main window and tao's event-target window; the exit path reads
-  `session_end::current()` and decides with the pure `power::exit_plan`:
+- **Exit decision** (`power.rs`, `AppState::shut_down`, exactly once per process). The window records what Windows says
+  about the end of the session (`cc_system::session_end`); the exit path reads `session_end::current()` and decides with
+  the pure `power::exit_plan`:
 
   | Why the app closes | Devices | Save to devices first (switch on) |
   |---|---|---|
-  | `NotEnding`: tray Quit, `quit`, `--quit`, Update now | released | yes |
+  | `NotEnding`: tray Quit, `--quit`, Update now | released | yes |
   | `CloseApp`: Restart Manager (installer, uninstaller) | released | no |
   | `ShutdownOrRestart`, `Unknown` (shutting down, no message seen) | kept (`ShutdownMode::Keep`) | yes |
   | `SignOut` | kept with "Keep colours when signing out" (default), else released | yes |
@@ -521,7 +535,7 @@ Profiles (ADR 0001 #24, #33, #40):
   on the task is created when missing and updated in place when it differs (stale path); after that succeeded the old
   `Run\CaseControl` and `StartupApproved\Run\CaseControl` values are removed (`cc_conflicts::remove_own_run_entry`,
   HKCU only); with autostart off a task of ours is deleted. Task Manager's Startup apps no longer lists CaseControl.
-- **Early apply**: `AppState::init` picks the active profile like the start does (`start_plan`, read-only), hands
+- **Early apply**: `AppState::open_engine` picks the active profile like the start does (`start_plan`, read-only), hands
   its visible device settings and its brightness (with the legacy overlay) to `EngineConfig::initial_settings` /
   `brightness` (`prefs::engine_config_for`), so each device is driven as soon as its backend found it.
   `start_profiles` then only does the bookkeeping (remember, legacy brightness) for that profile instead of applying
@@ -529,13 +543,13 @@ Profiles (ADR 0001 #24, #33, #40):
 - **Cross-session device lock**: before it loads the machine state and starts its engine, the signed-in instance
   sets the per-user yield signal (`cc_system::request_yield`, kept open while it waits), which asks a running start-up
   instance to finish now, then takes `cc_system::DeviceLock` (waits at most 10 s, then starts anyway and logs it) and
-  keeps it on the main thread until `shutdown_engine` stopped the engine. So the machine state is read after a
+  keeps it on the keeper thread until `shut_down` stopped the engine. So the machine state is read after a
   start-up instance wrote its last records.
-- **"Apply colours before sign-in"** (Settings, Startup; `set_apply_before_sign_in`, its own command so the settings
+- **"Apply colours before sign-in"** (Settings, Startup; its own job, so the settings
   lock is not held during the UAC prompt): on sends `RegisterBootTask`, off `RemoveBootTask` with entry
   `BOOT_TASK_ENTRY` straight to `elevated::run_admin_batch` (one UAC prompt, owned by the main window). The setting
   `apply_before_sign_in` changes only when the helper reports success; a declined prompt or a failure leaves it and
-  the command rejects with the reason, shown in Settings (`commands::boot_task_error_text`: the helper's complete
+  the reason is shown in Settings (`commands::boot_task_error_text`: the helper's complete
   sentences, such as a prompt approved with another account, a request owned by Administrators or a task that is not
   ours, as they are; a short reason with "The start-up task was not created: "). After an `unknown` outcome (the
   helper still ran at its timeout) or when the setting cannot be saved, the task is read again and the switch follows
@@ -559,7 +573,7 @@ Profiles (ADR 0001 #24, #33, #40):
   signed-in instance sets the yield signal, stops with `ShutdownMode::Keep`, lets go of the lock and exits. It never
   writes the devices' memory (no save, no restore; pending restores wait for the signed-in app). The machine state is
   written as usual (unreleased markers).
-- **"Save colours to the devices"** (Settings, Hardware; `set_save_to_devices`): saves the switch, then on
+- **"Save colours to the devices"** (Settings, Hardware): saves the switch, then on
   `persist_all(10 s)`, off `restore_saved(10 s)` (pending restores of absent devices stay and run when the device
   connects). Further triggers while on: tray Quit, `--quit`, Update now (before the installer), sign-out and
   shutdown/restart (see the table); never live edits, never `--apply-at-boot`. Every per-device result is logged;
@@ -567,11 +581,10 @@ Profiles (ADR 0001 #24, #33, #40):
   error (faulted), failed, ran out of time, not confirmed in time, writing switched off, records cannot be stored) or
   not restored (failed, not connected, device error, daily limit) form one line in the settings view
   (`save_to_devices_note`, e.g. "Not saved: G560 (original state unknown); Wooting 60HE (can't store lighting).").
-- **Uninstall** (`cleanup.rs`, `windows/hooks.nsh`): the NSIS `NSIS_HOOK_PREUNINSTALL` runs
-  `"$INSTDIR\<exe>" --uninstall-cleanup` (plus `--no-prompt` in a silent `/S` uninstall) and waits, unless
-  `$UpdateMode = 1` (an update) or the uninstaller runs in place from the install folder (`$EXEDIR == $INSTDIR`: the
-  installer's reinstall page runs it with `_?=$INSTDIR` before installing again, while a real uninstall runs from
-  NSIS's copy in `%TEMP%`; checked against the tauri-bundler 2.10 template). That mode asks a running instance to quit
+- **Uninstall** (`cleanup.rs`, `installer/casecontrol.nsi`): the uninstaller runs `<exe> --uninstall-cleanup` (plus
+  `--no-prompt` in a silent uninstall) and waits, unless it is an update (`/UPDATE`) or it runs in place from the install
+  folder (the installers up to 0.1.4 do that before installing again, while a real uninstall runs from a copy in the
+  folder for temporary files). That mode asks a running instance to quit
   with `--quit-for-uninstall` (release, no save, no update install, the updater's files left alone; waits up to 15 s),
   takes the device lock (10 s), deletes the logon task, restores every device with a save backup (pending restores
   cleared first so the restore on connect and `restore_saved` never both run; the families of backed-up devices are
@@ -582,61 +595,48 @@ Profiles (ADR 0001 #24, #33, #40):
 - Settings page: group Startup ("Start with Windows", "Start minimized", "Apply colours before sign-in" with the hint
   "Needs administrator rights to turn on or off."), then group Hardware ("Keep colours when signing out"; "Save colours
   to the devices" with the hint "Devices that can store lighting show it from power-on. Writes their memory at most
-  once per session." and the note line under it). Each of the two switches with their own command is disabled with
-  `aria-busy` only while its own command runs (the other stays usable); errors show in the page's error notice as
-  the backend gives them.
+  once per session." and the note line under it). Each of these two switches is disabled only while its own
+  job runs (the other stays usable); errors show in the page's error notice as they are.
 
-## Updates (`apps/desktop/src-tauri/src/updater.rs`, ADR 0001 #39, #41)
+## Updates (`apps/desktop/src/updater.rs`, ADR 0001 #39, #41)
 
 The app's only network access. Release builds only; debug builds never check, download or install.
 
-- Endpoint `https://github.com/mkj777/CaseControl/releases/latest/download/latest.json` and the minisign public key
-  are in `tauri.conf.json` (`plugins.updater`), with `requireSignedVersion: true` (the signature must carry the
-  announced version, so a tampered `latest.json` cannot pair a new version number with an older signed installer)
-  and `windows.installMode: "quiet"` (no installer UI). The NSIS installer is per user (ADR 0001 #32).
-- Check: once after the start, on the `cc-updater` thread once the engine is up, then every 6 hours. A newer release
-  is downloaded in the background and its signature verified by the plugin; it is then stored as the pending update
-  in `%LOCALAPPDATA%\CaseControl\updates` (`pending.bin` + `pending.json` holding the version and the raw
-  `latest.json`, both written via rename, the JSON last). The same version is not downloaded twice; a newer one
-  replaces it.
-- Install: on an explicit quit after the devices are released (`shutdown()` for tray Quit, the `quit` command and
-  `--quit`; not on `RunEvent::Exit`, which also fires on logoff/shutdown where Windows may kill the installer) without
-  restarting the app (`Restart::No`), and in the setup hook on the next start, before the engine opens any device,
-  with a restart with the same arguments (`Restart::SameArgs`, e.g. `--hidden`). Before installing, the stored
-  installer is verified again against the stored manifest (`Updater::restore_update` + `Update::verify`); a stale
-  (not newer) or invalid one is deleted. The pending files stay until the installer really launched (on success the
-  plugin ends the process with `std::process::exit` after `ShellExecuteW`, after Tauri's exit cleanup); before the
-  start they are marked (`pending.attempted`), so an update whose installer ran without installing it is removed the
-  next time instead of started again (no start/install loop), and an installer that cannot be started removes them
-  at once.
+- **Format:** `https://github.com/mkj777/CaseControl/releases/latest/download/latest.json` and minisign signatures, as
+  Tauri's updater reads them, because installed versions up to 0.1.4 use that. The public key is a constant in
+  `updater.rs`. The signed comment has to name the announced version, so a tampered `latest.json` cannot pair a new
+  version number with an older signed installer.
+- **Request:** `fetch.rs`. The app starts itself once more with `--fetch`, reads the answer from its output, and that
+  process ends. So the TLS libraries and their memory are gone after a second instead of staying for good.
+- **Check:** once after the start, when the devices were found, then every 6 hours. A newer release is downloaded in the
+  background and its signature verified; it is then stored as the pending update in
+  `%LOCALAPPDATA%\CaseControl\updates` (`pending.bin` + `pending.json` holding the version and the raw `latest.json`,
+  both written via rename, the JSON last). The same version is not downloaded twice; a newer one replaces it.
+- **Install:** on an explicit quit after the devices were released (tray Quit, `--quit`; not at a sign-out or shutdown,
+  where Windows may kill the installer) without starting the app again, and on the next start before the engine opens
+  any device, with the same arguments (e.g. `--hidden`). Before installing, the stored installer is verified again; a
+  stale (not newer) or invalid one is deleted. The pending files stay until the installer really started; before that
+  they are marked (`pending.attempted`), so an update whose installer ran without installing it is removed the next
+  time instead of started again, and an installer that cannot be started removes them at once.
 - Every step is logged; failures (offline, GitHub down, bad signature) are retried at the next interval. No dialog.
-- Settings, About group (ADR 0001 #41): next to Name, Version and Build an "Updates" row with the status line, then
-  "Check for updates" and "Update now" (no heading of their own; the "Updates" heading above it is the frame rate
-  group, as before). The status is an `UpdateView { status, pending, seq }` (`status`: `disabled {reason} | idle |
-  checking | up_to_date | downloading {version} | ready {version} | installing {version} | failed {error}`, tagged
-  by `state`; `pending`: the downloaded version waiting to be installed; `seq`: grows with every status change, the
-  page keeps the view with the highest one, so a command reply cannot roll back a newer event). `ready` is never
-  stored: `Updater::view` derives it from the pending store whenever nothing runs (stored idle or up to date), so it
-  cannot outlive the update. `update_status` reads it on mount; every change is emitted as `update-status`. The
-  disabled reason ("Updates are only available in installed builds") comes from the backend and is the status line
-  and the check button's tooltip.
-- "Check for updates" (`check_for_updates`) runs `Updater::check_once` now: the same check, download, signature
-  check and `PendingStore` as the background thread. One running flag covers the background check, the button and
-  Update now, so a check already running is not started twice (`CheckOutcome::AlreadyRunning`; the command then
-  resolves at once with the current status).
-- "Update now" (`install_update`, enabled only while `pending` is set and nothing runs) runs
-  `install_update_now` on the main thread, like tray Quit and the `quit` command. It claims the exit (one flag for
-  every explicit exit path: a tray Quit or `--quit` meanwhile is ignored, and Update now is refused while another
-  exit runs), then `Updater::install_now` verifies the pending update and only then writes a pending profile change,
-  releases every device through `AppState::shutdown_engine`, runs Tauri's exit cleanup and starts the quiet NSIS
-  installer with `Restart::WithArgs(update_now_args)`: the current arguments without `--hidden` and `--quit`, so an
-  autostarted (hidden) instance comes back with its window. The plugin's own restart can only pass this process's
-  arguments, so it is off and the NSIS restart flags (`/R /ARGS ...`, escaped like the plugin does) are passed as
-  installer arguments. If the installer cannot be started after the release, CaseControl starts itself again with
-  the same filtered arguments (the single-instance lock is already released by the exit cleanup) and exits, so it
-  comes back with its devices. A stale or invalid pending update, a running check or a missing update change
-  nothing (the exit claim is given back) and the command rejects with the reason; debug builds reject too.
-- The decisions live in `Updater<B: UpdateBackend>`; tests use a scripted backend and a temporary store.
+- **Settings, About** (ADR 0001 #41): an "Updates" row with the status, "Check for updates" and "Update now". "Ready" is
+  never stored: it follows from the pending files, so it cannot outlive the update. A check already running is not
+  started twice.
+- **Update now** (only while an update is pending and nothing runs) makes sure of the pending update first
+  (`Updater::prepare_install`); then the app ends like Quit does and starts the installer, which starts the new version
+  with the current arguments without `--hidden` and `--quit`. If the installer cannot be started after the release,
+  CaseControl starts itself again, so it comes back with its devices. A stale or invalid update or a running check
+  changes nothing and says why.
+- The decisions live in `Updater`, which reaches the outside through `UpdateBackend`; tests use a scripted one.
+
+## Installer (`apps/desktop/installer/casecontrol.nsi`)
+
+`scripts/installer.sh` builds it with NSIS, which it fetches once. It installs for the current user without
+administrator rights, over an installed version, and keeps what 0.1.4 and its updater expect: the folder, the name of
+the program, the registry entries and the switches (`/S`, `/P`, `/UPDATE`, `/R`, `/ARGS`, `/NS`, `/D=`). A running
+CaseControl is ended through the Restart Manager, so it lets go of its devices. The uninstaller first runs
+`--uninstall-cleanup` (above) and deletes settings and profiles only if its box is ticked. The product name can be given
+from outside: a trial under another name never touches an installed CaseControl.
 
 ## Testing
 
@@ -644,19 +644,23 @@ The app's only network access. Release builds only; debug builds never check, do
 - `cc-drivers`: packet builders tested byte-exact against transcripts derived from the reference C++ (FakeTransport).
 - `cc-conflicts`: scanners and system actions behind traits; tests inject fake process/service/autostart lists and a
   fake `SystemOps`, so no test terminates, stops or writes anything.
+- `cc-ui` and `apps/desktop`: tests drive the pages over the sample devices by the names of their controls
+  (`cc_ui::stage`), without a window. `ui/tour.rs` walks through every page and leaves pictures on request.
+- The whole app: `scripts/drive.ps1` starts a build with the sample devices, clicks, types and photographs its real window
+  (`.claude/skills/verify/SKILL.md`).
 - Hardware tests are manual, run on this machine, documented in `docs/testing-hardware.md` as a checklist.
 
 ## CI (GitHub Actions, `windows-latest`)
 
-Jobs on PR and push to main: `pnpm install --frozen-lockfile`, `cargo fmt --check`, `cargo clippy --workspace --all-targets -D warnings`,
-`cargo nextest run --workspace`, `cargo deny check`, `pnpm vue-tsc --noEmit`, `pnpm build`, `cargo tauri build` (artifact on main).
-Actions pinned by SHA, `permissions: contents: read`, `Swatinem/rust-cache`. Branch protection on main requires these checks.
+`scripts/check.sh` is everything that is checked: `cargo fmt`, `cargo clippy` with warnings as errors, `cargo nextest`
+and `cargo deny`. CI runs it on every pull request and push to main, and builds the installer
+(`scripts/installer.sh`), which can be downloaded from the run. Actions are pinned by SHA, `permissions: contents: read`,
+`Swatinem/rust-cache`. Branch protection on main requires the check.
 
 Releases (`.github/workflows/release.yml`, see `docs/releasing.md`): a pushed tag `v*.*.*` first checks that the tag
-matches the versions in `tauri.conf.json`, the workspace `Cargo.toml` and `package.json`, then runs `ci.yml` (as a
-reusable workflow), then builds on `windows-latest` with `tauri-apps/tauri-action`, signs the updater artifacts with
-the `TAURI_SIGNING_PRIVATE_KEY` / `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` secrets and publishes the release (not a draft)
-with the NSIS installer, its `.sig` and `latest.json`; the release notes are the tag message. Only that job has
+matches the version in the workspace `Cargo.toml`, then runs `ci.yml` (as a reusable workflow), then builds the
+installer, signs it with the `TAURI_SIGNING_PRIVATE_KEY` / `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` secrets and publishes the
+release with the installer, its `.sig` and `latest.json`; the release notes are the tag message. Only that job has
 `contents: write`.
 
 ## Security posture
@@ -664,10 +668,12 @@ with the NSIS installer, its `.sig` and `latest.json`; the release notes are the
 No kernel driver, no elevation except the one user-triggered elevated helper run per conflict action (ADR 0001 #31)
 and per switch of "Apply colours before sign-in" (ADR 0001 #42; also once at uninstall when the start-up task exists),
 no service, no telemetry. The start-up task runs as the user with a limited token (S4U), never as SYSTEM or with
-highest privileges. The only network access is the signed auto-update from GitHub releases (see Updates, ADR 0001 #39).
-`cargo-deny` bans HTTP client crates (`reqwest`, `ureq`, `curl`, `isahc`, `attohttpc`, `surf`); `reqwest` is allowed
-only as the direct dependency of `tauri-plugin-updater` (`wrappers`), which uses native TLS (SChannel) and enforces a license allowlist (licences compatible with the project's GPL-2.0-or-later).
-All `unsafe` is confined to `cc-hid` (hot-plug and power notification FFI, named mutex), `cc-nvapi`, the single `sys` module of
-`cc-conflicts` (Toolhelp, service control manager, process termination, ShellExecuteEx) and the single `sys` module of
-`cc-system` (Task Scheduler COM, window subclassing, the cross-session mutex, token / WTS / account and file security
-queries); each block carries a `// SAFETY:` comment.
+highest privileges. The only network access is the signed auto-update from GitHub releases (see Updates, ADR 0001 #39),
+through Windows' own HTTPS stack; `cargo-deny` bans every HTTP client crate and enforces a license allowlist (licences
+compatible with the project's GPL-2.0-or-later).
+
+`unsafe` is denied in the whole workspace and allowed only in the modules that talk to Windows or a driver: in `cc-hid`
+(hot-plug and power notifications, named mutex), in `cc-nvapi`, in the `sys` module of `cc-conflicts` (Toolhelp, service
+control manager, process termination, ShellExecuteEx), in the `sys` module of `cc-system` (Task Scheduler COM, the
+cross-session mutex, token / WTS / account and file security queries, the message between two instances, WinHTTP) and in
+`cc-ui` in `window`, `tray`, `text` and `clipboard`; each block carries a `// SAFETY:` comment.

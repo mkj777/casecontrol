@@ -64,7 +64,7 @@
 //! What this crate deliberately does not do: no device protocols (that is `cc-drivers`), no file I/O or profile
 //! storage of its own (that is `cc-config`; the engine only takes and returns settings, and records the drivers'
 //! own lighting, the "unreleased" markers and the device-memory records through `cc_config::HardwareState`, the only
-//! files it causes to be written), no Tauri or UI code, no effects engine (colour frames come from the caller), and it
+//! files it causes to be written), no UI code, no effects engine (colour frames come from the caller), and it
 //! never writes device flash unless [`EngineHandle::save_to_hardware`],
 //! [`EngineHandle::persist_all`] or [`EngineHandle::restore_saved`] is called (or a restore is pending for a device
 //! that connects), never on live edits.
@@ -81,7 +81,7 @@ mod worker;
 mod tests;
 
 pub use cc_config::DeviceSetting;
-pub use engine::{EngineConfig, EngineHandle, start};
+pub use engine::{EngineConfig, EngineHandle, open, start};
 pub use error::EngineError;
 pub use lighting::mask_hidden_zones;
 pub use view::{

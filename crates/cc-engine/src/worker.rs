@@ -117,8 +117,6 @@ pub(crate) struct Timing {
     pub backoff_max: Duration,
     /// Consecutive failures that fault a device.
     pub max_failures: u32,
-    /// How often the hot-plug thread checks for shutdown.
-    pub hotplug_poll: Duration,
     /// Resume notifications closer together than this start only one reassert (a wake usually sends two).
     pub resume_debounce: Duration,
     /// Wait after a resume before the first write, so USB devices can come back.
@@ -141,7 +139,6 @@ impl Default for Timing {
             backoff_base: Duration::from_millis(50),
             backoff_max: Duration::from_secs(5),
             max_failures: 10,
-            hotplug_poll: Duration::from_millis(100),
             resume_debounce: Duration::from_secs(5),
             resume_settle: Duration::from_secs(1),
             resume_retry: Duration::from_secs(5),
@@ -252,8 +249,7 @@ impl Worker {
                     Err(TryRecvError::Disconnected) => break 'outer,
                 }
             }
-            self.take_frame();
-            self.do_due_work(Instant::now());
+            self.work(Instant::now());
             let msg = match self.next_deadline() {
                 Some(deadline) => self.rx.recv_deadline(deadline),
                 None => self.rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
@@ -269,6 +265,12 @@ impl Worker {
             }
         }
         debug!(id = %self.id, "device thread stopped");
+    }
+
+    /// Takes the newest frame and does what is due at `now`.
+    pub(crate) fn work(&mut self, now: Instant) {
+        self.take_frame();
+        self.do_due_work(now);
     }
 
     fn take_frame(&mut self) {
@@ -298,10 +300,12 @@ impl Worker {
         self.retry_at
     }
 
-    fn frame_due(&self) -> Option<Instant> {
+    /// When the pending frame may go out: paced by the frame rate and later after an error, else at once, which is
+    /// the caller's `now`. The clock read here would already be past that, and the frame never due.
+    fn frame_due(&self, now: Instant) -> Option<Instant> {
         self.dirty.as_ref()?;
         let paced = self.last_frame.map(|t| t + self.shared.frame_interval());
-        max_opt(paced, self.not_before()).or(Some(Instant::now()))
+        max_opt(paced, self.not_before()).or(Some(now))
     }
 
     fn keepalive_due(&self) -> Option<Instant> {
@@ -318,7 +322,7 @@ impl Worker {
         if self.local == Local::Faulted {
             return None;
         }
-        min_opt(self.frame_due(), self.keepalive_due())
+        min_opt(self.frame_due(Instant::now()), self.keepalive_due())
     }
 
     fn do_due_work(&mut self, now: Instant) {
@@ -326,7 +330,7 @@ impl Worker {
             self.dirty = None;
             return;
         }
-        if self.frame_due().is_some_and(|due| now >= due)
+        if self.frame_due(now).is_some_and(|due| now >= due)
             && let Some(frame) = self.dirty.take()
         {
             self.send_frame(frame, now);
