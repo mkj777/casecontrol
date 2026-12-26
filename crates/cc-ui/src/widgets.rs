@@ -31,9 +31,13 @@ pub struct Button<'a> {
     kind: Kind,
     small: bool,
     icon: Option<&'static Icon>,
+    /// Shows only the icon.
+    square: bool,
     disabled: bool,
     w: Option<f32>,
     first: bool,
+    /// Whether what it opens is open, and its name.
+    opens: Option<(bool, &'a str)>,
 }
 
 impl<'a> Button<'a> {
@@ -45,9 +49,11 @@ impl<'a> Button<'a> {
             kind: Kind::Secondary,
             small: false,
             icon: None,
+            square: false,
             disabled: false,
             w: None,
             first: false,
+            opens: None,
         }
     }
 
@@ -81,6 +87,12 @@ impl<'a> Button<'a> {
         self
     }
 
+    /// Shows only the icon, in a square; the label is its name.
+    pub fn square(mut self, icon: &'static Icon) -> Self {
+        (self.icon, self.square) = (Some(icon), true);
+        self
+    }
+
     /// Cannot be used now.
     pub fn disabled(mut self, on: bool) -> Self {
         self.disabled = on;
@@ -102,6 +114,13 @@ impl<'a> Button<'a> {
     /// Has the focus when its dialog opens.
     pub fn first(mut self) -> Self {
         self.first = true;
+        self
+    }
+
+    /// Opens a menu: a chevron follows the label, which is cut where the button gets too wide. `name` says what the
+    /// label is.
+    pub fn opens(mut self, open: bool, name: &'a str) -> Self {
+        self.opens = Some((open, name));
         self
     }
 
@@ -137,6 +156,11 @@ impl<'a> Button<'a> {
         } else {
             (theme::CONTROL, 16.0)
         };
+        let (pad, w) = if self.square {
+            (0.0, Some(h))
+        } else {
+            (pad, self.w)
+        };
         let mut style = Style::row()
             .center()
             .gap(8.0)
@@ -147,7 +171,7 @@ impl<'a> Button<'a> {
             .bg(fill)
             .border(line)
             .hit();
-        if let Some(w) = self.w {
+        if let Some(w) = w {
             style = style.w(w);
         }
         if !self.disabled {
@@ -156,15 +180,66 @@ impl<'a> Button<'a> {
         if self.first {
             style = style.first();
         }
-        let access = Access::new(Role::Button, self.label).disabled(self.disabled);
+        let mut access = Access::new(Role::Button, self.label).disabled(self.disabled);
+        if let Some((open, name)) = self.opens {
+            access = Access {
+                name: name.to_owned(),
+                ..access
+            }
+            .expanded(open);
+            style = style.max_w(200.0);
+        }
         ui.told(id, style, access, |ui| {
             if let Some(icon) = self.icon {
                 ui.icon(icon, ICON, text);
             }
-            ui.text(self.label, MD, text);
+            if self.square {
+                return;
+            }
+            if self.opens.is_none() {
+                ui.text(self.label, MD, text);
+                return;
+            }
+            ui.text_cut(self.label, MD, text);
+            let chevron = if self.disabled { text } else { theme::TEXT_MUTED };
+            ui.icon(&icons::CHEVRON_DOWN, ICON_SM, chevron);
         });
+        if self.square {
+            ui.name_tip(id, self.label);
+        }
         clicked
     }
+}
+
+/// A button of the window's own title bar: as high as the strip, with a thin icon. Returns whether it was clicked.
+/// `maximize` marks the one over which Windows offers its layouts.
+pub fn window_button(ui: &mut Ui, name: &str, icon: &'static Icon, maximize: bool) -> bool {
+    let id = ui.id(("window", icon.0));
+    let clicked = ui.clicked(id);
+    let (color, fill) = if ui.pressed(id) {
+        (theme::TEXT, theme::PRESSED)
+    } else if ui.hovered(id) {
+        (theme::TEXT, theme::HOVER)
+    } else {
+        (theme::TEXT_MUTED, Color::CLEAR)
+    };
+    let mut style = Style::row()
+        .center()
+        .size(46.0, theme::TITLEBAR)
+        .rigid()
+        .bg(fill)
+        .click()
+        .cursor(Cursor::Arrow)
+        .focus()
+        .ring_inside();
+    if maximize {
+        style = style.maximize();
+    }
+    ui.told(id, style, Access::new(Role::Button, name), |ui| {
+        ui.icon_thick(icon, ICON_SM, ICON_SM / 24.0, color);
+    });
+    ui.name_tip(id, name);
+    clicked
 }
 
 /// How an icon button shows its name.
@@ -434,6 +509,7 @@ impl NumberField<'_> {
         let mut entered = None;
         ui.key(id, |k, _| {
             match k {
+                _ if self.disabled => return false,
                 Key::Up => step = 1,
                 Key::Down => step = -1,
                 Key::PageUp => step = 10,
@@ -446,7 +522,7 @@ impl NumberField<'_> {
             entered = entered.or(Some(i64::MIN));
             true
         });
-        let wheel = ui.wheel(id);
+        let wheel = if self.disabled { 0.0 } else { ui.wheel(id) };
         if wheel != 0.0 {
             step = if wheel > 0.0 { 1 } else { -1 };
             entered = Some(i64::MIN);
@@ -458,7 +534,7 @@ impl NumberField<'_> {
             let v = if to == i64::MIN { typed + step } else { to };
             out = Some(v.clamp(self.min, self.max));
             ui.reset_field(id);
-        } else if let Some(text) = ui.left_text(id) {
+        } else if let Some(text) = ui.left_text(id).filter(|_| !self.disabled) {
             out = parse(&text);
         }
         let value = out.unwrap_or(self.value);
@@ -581,15 +657,28 @@ pub fn checkbox(ui: &mut Ui, key: impl Hash, name: &str, on: bool, disabled: boo
     flipped.then_some(on)
 }
 
-/// A choice of a few short options, all visible. Returns the index of a newly chosen one.
+/// A [`checkbox`] with its label, which can be clicked too.
+pub fn option(ui: &mut Ui, key: impl Hash, label: &str, on: bool, disabled: bool) -> Option<bool> {
+    let row = ui.id(key);
+    let by_label = !disabled && ui.clicked(row);
+    let mut style = Style::row().gap(8.0).min_h(24.0).rigid().hit();
+    if !disabled {
+        style = style.click().cursor(Cursor::Arrow);
+    }
+    ui.named(row, style, |ui| {
+        let by_box = checkbox(ui, "box", label, on != by_label, disabled);
+        ui.text(label, MD, theme::TEXT);
+        by_box.or(by_label.then_some(!on))
+    })
+}
+
+/// A choice of a few short options, all visible, that share the width. Returns the index of a newly chosen one.
 pub fn segmented(ui: &mut Ui, name: &str, options: &[&str], chosen: usize, disabled: bool) -> Option<usize> {
     let id = ui.id(name);
-    let w = options.iter().map(|o| ui.measure(o, MD)).fold(0.0, f32::max) + 24.0;
     let mut out = None;
     let style = Style::row()
         .h(theme::CONTROL)
         .pad(2.0)
-        .rigid()
         .align(Align::Stretch)
         .radius(RADIUS[1])
         .bg(theme::RAISED)
@@ -605,6 +694,7 @@ pub fn segmented(ui: &mut Ui, name: &str, options: &[&str], chosen: usize, disab
                 let n = options.len();
                 ui.key(seg, |k, _| {
                     to = match k {
+                        _ if disabled => return false,
                         Key::Left | Key::Up => Some((i + n - 1) % n),
                         Key::Right | Key::Down => Some((i + 1) % n),
                         _ => return false,
@@ -625,7 +715,8 @@ pub fn segmented(ui: &mut Ui, name: &str, options: &[&str], chosen: usize, disab
                 };
                 let mut style = Style::row()
                     .center()
-                    .w(w)
+                    .fill()
+                    .min_w(0.0)
                     .radius(RADIUS[1] - 3.0)
                     .bg(if on { theme::HOVER } else { Color::CLEAR })
                     .hit();
@@ -654,6 +745,7 @@ pub struct Entry<'a> {
     disabled: bool,
     line: bool,
     hint: &'a str,
+    first: bool,
 }
 
 impl<'a> Entry<'a> {
@@ -665,6 +757,7 @@ impl<'a> Entry<'a> {
             disabled: false,
             line: false,
             hint: "",
+            first: false,
         }
     }
 
@@ -738,6 +831,9 @@ pub fn menu(
                 .no_ring();
             if !e.disabled {
                 style = style.click().focus();
+            }
+            if e.first {
+                style = style.first();
             }
             let role = if e.checked.is_some() {
                 Role::MenuItemRadio
@@ -834,7 +930,10 @@ pub fn select(
     let entries: Vec<Entry<'_>> = options
         .iter()
         .enumerate()
-        .map(|(i, (label, off))| Entry::new(label).checked(i == chosen).disabled(*off, ""))
+        .map(|(i, (label, off))| Entry {
+            first: i == chosen,
+            ..Entry::new(label).checked(i == chosen).disabled(*off, "")
+        })
         .collect();
     menu(ui, id, name, Place::Below(id, Align::Start, 4.0), w, &entries).filter(|i| *i != chosen)
 }
@@ -938,8 +1037,8 @@ pub fn badge(ui: &mut Ui, text: &str, color: Color, line: Color) {
     ui.boxed(style, |ui| ui.text(text, SM, color));
 }
 
-/// Why a page is empty, and at most one thing to do about it. Returns whether the button was clicked.
-pub fn empty_state(ui: &mut Ui, title: &str, text: &str, action: Option<Button<'_>>) -> bool {
+/// Why a page is empty and, in `f`, what to do about it: a sentence or two and at most one button.
+pub fn empty_state<R>(ui: &mut Ui, title: &str, f: impl FnOnce(&mut Ui) -> R) -> R {
     let measure = ui.measure("0", MD) * 56.0;
     let style = Style::col()
         .align(Align::Start)
@@ -948,25 +1047,19 @@ pub fn empty_state(ui: &mut Ui, title: &str, text: &str, action: Option<Button<'
         .pad2(0.0, 56.0);
     ui.boxed(style, |ui| {
         heading(ui, title);
-        ui.text_wrap(text, MD, theme::TEXT_MUTED);
-        action.is_some_and(|b| b.show(ui))
+        f(ui)
     })
 }
 
-/// Names and values below each other. Values marked `true` are ids: monospace, and they can be copied.
-pub fn key_values(ui: &mut Ui, rows: &[(&str, &str, bool)]) {
-    let w = rows.iter().map(|r| ui.measure(r.0, MD)).fold(0.0, f32::max);
+/// Names below each other, and next to each of them what `value` adds for it.
+pub fn pairs(ui: &mut Ui, font: Font, names: &[&str], mut value: impl FnMut(&mut Ui, usize)) {
+    let w = names.iter().map(|n| ui.measure(n, font)).fold(0.0, f32::max);
     ui.boxed(Style::col().gap(8.0), |ui| {
-        for (name, value, mono) in rows {
+        for (i, name) in names.iter().enumerate() {
             ui.boxed(Style::row().align(Align::Start).gap(24.0), |ui| {
-                ui.text_in(Id::NONE, Style::row().w(w), name, MD, Wrap::No, theme::TEXT_MUTED);
-                ui.boxed(Style::col().grow().min_w(0.0), |ui| {
-                    if *mono {
-                        ui.text_select(name, value, MD.mono(), theme::TEXT);
-                    } else {
-                        ui.text_wrap(value, MD, theme::TEXT);
-                    }
-                });
+                let left = Style::row().w(w).rigid();
+                ui.text_in(Id::NONE, left, name, font, Wrap::No, theme::TEXT_MUTED);
+                ui.boxed(Style::col().grow().min_w(0.0), |ui| value(ui, i));
             });
         }
     });
@@ -1077,6 +1170,27 @@ pub fn toast(ui: &mut Ui, text: &str) -> bool {
             IconButton::new("Dismiss", &icons::X).show(ui)
         },
     )
+}
+
+/// Text that wraps, in which one word is a link. Returns whether that was clicked.
+pub fn text_with_link(ui: &mut Ui, text: &str, word: &str, font: Font, color: Color) -> bool {
+    let gap = ui.measure("o o", font) - ui.measure("oo", font);
+    let mut clicked = false;
+    ui.told(
+        Id::NONE,
+        Style::row().wrap().gaps(gap, 0.0),
+        Access::new(Role::Group, text),
+        |ui| {
+            for w in text.split(' ') {
+                if w == word {
+                    clicked = link(ui, w, font);
+                } else {
+                    ui.text(w, font, color);
+                }
+            }
+        },
+    );
+    clicked
 }
 
 /// A text with a line under it that can be clicked.

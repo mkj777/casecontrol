@@ -106,13 +106,13 @@ impl Ui {
             };
             scene.push(Step::Shape(bar.to_device(scale), plain(color, 99.0)), clip);
         }
-        if self.ring
+        // a field shows it always: without, nobody knows where the typed text goes
+        if (self.ring || s.has(flag::EDIT))
             && self.active
             && self.focus == Some(n.id)
-            && s.has(flag::FOCUS)
-            && !s.has(flag::EDIT | flag::NO_RING)
+            && !s.has(flag::NO_RING)
         {
-            let (line, off) = (self.line(2.0), (2.0 * scale).round() as i32);
+            let (line, off) = (self.line(2.0), self.line(2.0));
             let grow = if s.has(flag::RING_IN) { 0 } else { off + line };
             let ring = Shape {
                 radius: s.radius * scale + grow as f32,

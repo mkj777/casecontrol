@@ -37,6 +37,16 @@ impl<V: View> Stage<V> {
         stage
     }
 
+    /// Gives the window another size.
+    pub fn resize(&mut self, w: f32, h: f32) -> &mut Self {
+        let scale = self.ui.scale();
+        self.size = ((w * scale).round() as i32, (h * scale).round() as i32);
+        self.px = vec![0; (self.size.0 * self.size.1) as usize];
+        self.scene = Scene::default();
+        self.ui.resize(&mut self.app, w, h);
+        self
+    }
+
     /// Sends an input.
     pub fn send(&mut self, event: Event) -> &mut Self {
         self.ui.event(&mut self.app, event);
@@ -83,11 +93,20 @@ impl<V: View> Stage<V> {
         self.find(name).is_some()
     }
 
-    fn middle(&self, name: &str) -> (f32, f32) {
-        let Some(r) = self.place(name) else {
+    /// The middle of what is called `name`, scrolled into view.
+    fn middle(&mut self, name: &str) -> (f32, f32) {
+        let Some(i) = self.find(name) else {
             panic!("nothing is called {name:?}; there are {:#?}", self.names());
         };
-        (r.x + r.w / 2.0, r.y + r.h / 2.0)
+        let middle = |r: Rect| (r.x + r.w / 2.0, r.y + r.h / 2.0);
+        let n = &self.ui.tree[i];
+        let at = middle(n.rect);
+        if n.clip.contains(at.0, at.1) {
+            return at;
+        }
+        self.ui.show_at(i);
+        self.refresh();
+        self.place(name).map_or(at, middle)
     }
 
     /// Moves the pointer onto `name`.
@@ -170,8 +189,12 @@ impl<V: View> Stage<V> {
     pub fn paint(&mut self) -> Vec<IRect> {
         let scene = self.ui.scene(self.size.0, self.size.1);
         let changed = scene.changes(&self.scene);
-        let mut canvas = Canvas::new(&mut self.px, self.size.0 as usize, self.size.0, self.size.1);
-        scene.paint(&mut canvas, &mut self.ui.fonts, &changed);
+        let stride = self.size.0 as usize;
+        for &part in &changed {
+            let first = part.t as usize * stride + part.l as usize;
+            let mut canvas = Canvas::new(&mut self.px[first..], stride, part);
+            scene.paint(&mut canvas, &mut self.ui.fonts);
+        }
         self.scene = scene;
         changed
     }
@@ -400,6 +423,105 @@ mod tests {
     }
 
     #[test]
+    fn a_drag_that_is_cut_off_ends_with_its_last_value() {
+        let mut s = stage();
+        let r = s.place("Level").expect("the slider");
+        let (x, y, none) = (r.x + 8.0, r.y + r.h / 2.0, Mods::default());
+        s.send(Event::Move(x, y, none))
+            .send(Event::Down(Button::Left, x, y, none, 1))
+            .send(Event::Move(x + 50.0, y, none));
+        assert_eq!((s.app.level, s.app.saved.len()), (25.0, 0), "still held");
+        // another window took the mouse
+        s.send(Event::Cancel);
+        assert_eq!(s.app.saved, [25.0]);
+    }
+
+    #[test]
+    fn a_control_that_is_out_of_order_for_a_moment_keeps_the_focus() {
+        #[derive(Default)]
+        struct Page {
+            saving: bool,
+            on: bool,
+            rate: i64,
+            changes: u32,
+        }
+        impl View for Page {
+            fn view(&mut self, ui: &mut Ui) {
+                ui.named(ui.id("page"), Style::col().fill().scroll(), |ui| {
+                    w::Button::new("Before").show(ui);
+                    if let Some(on) = w::switch(ui, "Start with Windows", "", self.on, self.saving) {
+                        (self.on, self.saving) = (on, true);
+                        self.changes += 1;
+                    }
+                    let rate = NumberField {
+                        name: "Rate",
+                        value: self.rate,
+                        min: 1,
+                        max: 60,
+                        disabled: self.saving,
+                    };
+                    if let Some(v) = rate.show(ui) {
+                        (self.rate, self.saving) = (v, true);
+                        self.changes += 1;
+                    }
+                    w::Button::new("After").show(ui);
+                    ui.space(0.0, 900.0);
+                });
+            }
+        }
+        let page = Page {
+            rate: 1,
+            ..Page::default()
+        };
+        let mut s = Stage::new(page, 400.0, 300.0, 1.0);
+        s.key(Key::Tab).key(Key::Tab).key(Key::Space);
+        assert!(s.app.on && s.app.saving);
+        let at = s.place("Before");
+        s.key(Key::Space).key(Key::Enter);
+        assert_eq!(
+            (s.app.changes, s.place("Before")),
+            (1, at),
+            "neither a click nor a scroll"
+        );
+        assert_eq!(s.focus(), Some("Start with Windows"));
+        s.app.saving = false;
+        s.refresh().key(Key::Space);
+        assert_eq!((s.app.on, s.app.changes), (false, 2));
+        // from there the keyboard goes on, past what is out of order as well
+        s.key(Key::Tab);
+        assert_eq!(s.focus(), Some("After"));
+        s.app.saving = false;
+        s.click("Rate").key(Key::Up);
+        assert_eq!((s.app.rate, s.app.changes), (2, 3));
+        s.key(Key::Up).type_text("5");
+        assert_eq!((s.app.rate, s.app.changes), (2, 3), "it takes nothing now");
+        s.app.saving = false;
+        s.refresh().type_text("5").key(Key::Enter);
+        assert_eq!(s.app.rate, 5, "and is ready to type again");
+    }
+
+    #[test]
+    fn a_page_that_was_left_begins_at_its_top_again() {
+        struct Pages(u32);
+        impl View for Pages {
+            fn view(&mut self, ui: &mut Ui) {
+                let page = ui.id(self.0);
+                ui.named(page, Style::col().fill().scroll(), |ui| {
+                    ui.boxed(Style::row().h(900.0), |_| ());
+                });
+            }
+        }
+        let mut s = Stage::new(Pages(0), 300.0, 300.0, 1.0);
+        s.send(Event::Wheel(9.0, 9.0, -2.0));
+        assert_eq!(s.ui.scrolls[0].1.y, 200.0);
+        s.app.0 = 1;
+        s.refresh();
+        s.app.0 = 0;
+        s.refresh();
+        assert_eq!((s.ui.scrolls.len(), s.ui.scrolls[0].1.y), (1, 0.0));
+    }
+
+    #[test]
     fn a_number_is_taken_with_enter_and_by_leaving_and_kept_in_range() {
         let mut s = stage();
         s.click("Rate");
@@ -433,6 +555,59 @@ mod tests {
             .key_with(Key::Letter('x'), false, true);
         assert_eq!(s.app.name, "");
         assert_eq!(s.ui.take_commands(), [Command::Copy("Evenings".into())]);
+    }
+
+    #[test]
+    fn text_without_a_focus_is_gone() {
+        let mut s = stage();
+        assert_eq!(s.focus(), None);
+        s.send(Event::Paste("late".into())).type_text("too");
+        s.click("Name");
+        assert_eq!(s.app.name, "");
+        assert_eq!(s.ui.typing(s.ui.focus.expect("the field")).as_deref(), Some(""));
+    }
+
+    #[test]
+    fn the_space_that_opens_a_field_is_not_typed_into_it() {
+        let mut name = String::from("Evening");
+        let look = crate::field::FieldLook {
+            name: "Name",
+            placeholder: "",
+            w: 200.0,
+            font: theme::MD,
+            max: 60,
+            invalid: false,
+            disabled: false,
+        };
+        let page = move |ui: &mut Ui| {
+            let field = ui.id("field");
+            if w::Button::new("Rename").show(ui) {
+                ui.set_focus(field);
+            }
+            ui.text_field(field, &mut name, look);
+        };
+        let mut s = Stage::new(page, 400.0, 200.0, 1.0);
+        // Windows sends the key and then the character, that again and again while the key is held down
+        s.key(Key::Tab).key(Key::Space).type_text("   ");
+        let typing = |s: &Stage<_>| s.ui.focus.and_then(|f| s.ui.typing(f));
+        assert_eq!(typing(&s).as_deref(), Some("Evening"));
+        s.key(Key::Space).type_text(" ");
+        assert_eq!(typing(&s).as_deref(), Some(" "), "the next one is meant");
+    }
+
+    #[test]
+    fn the_pointer_and_the_arrow_keys_move_one_highlight() {
+        let mut s = stage();
+        s.click("More").hover("Copy");
+        assert_eq!(s.focus(), Some("Copy"));
+        s.key(Key::Down);
+        assert_eq!(s.focus(), Some("Rename"));
+        let r = s.place("Copy").expect("the entry");
+        let (x, y) = (r.x + r.w / 2.0 + 1.0, r.y + r.h / 2.0);
+        s.send(Event::Move(x, y, Mods::default()));
+        assert_eq!(s.focus(), Some("Copy"), "a small move takes it back");
+        s.key(Key::Up);
+        assert_eq!(s.focus(), Some("Rename"), "and the keys go on from there");
     }
 
     #[test]

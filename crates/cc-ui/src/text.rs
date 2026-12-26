@@ -676,6 +676,7 @@ fn curves(color: Color) -> Curves {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::geom::IRect;
 
     #[test]
     fn text_measures_wraps_and_cuts() {
@@ -721,7 +722,7 @@ mod tests {
         let p = f.paragraph("Hi", Font::px(18), Wrap::No, 0.0);
         let mut px = vec![0u32; 40 * 30];
         f.draw(
-            &mut Canvas::new(&mut px, 40, 40, 30),
+            &mut Canvas::new(&mut px, 40, IRect::new(0, 0, 40, 30)),
             &p,
             4.0,
             0.0,

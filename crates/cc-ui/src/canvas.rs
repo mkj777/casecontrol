@@ -6,12 +6,12 @@
 
 use crate::geom::{Color, IRect};
 
-/// A pixel buffer and the part of it that may be painted.
+/// The pixels of a part of the window, and where in it may be painted. All positions are those of the window.
 #[derive(Debug)]
 pub struct Canvas<'a> {
     px: &'a mut [u32],
     stride: usize,
-    bounds: IRect,
+    part: IRect,
     clip: IRect,
 }
 
@@ -33,6 +33,16 @@ fn over(dst: u32, src: u32, a: u32) -> u32 {
     let rb = ((dst & 0xFF_00FF) * ia + (src & 0xFF_00FF) * a) >> 8;
     let g = ((dst & 0x00_FF00) * ia + (src & 0x00_FF00) * a) >> 8;
     (rb & 0xFF_00FF) | (g & 0x00_FF00)
+}
+
+/// Two colours side by side in one pixel, with the coverage `a` and `b` (0.0 to 1.0, together at most 1).
+#[inline]
+fn over_two(dst: u32, (one, a): (u32, f32), (two, b): (u32, f32)) -> u32 {
+    let (a, b) = ((a * 256.0 + 0.5) as u32, (b * 256.0 + 0.5) as u32);
+    let b = b.min(256 - a);
+    let rest = 256 - a - b;
+    let mix = |mask: u32| (((dst & mask) * rest + (one & mask) * a + (two & mask) * b) >> 8) & mask;
+    mix(0xFF_00FF) | mix(0x00_FF00)
 }
 
 /// The error function, good to four digits (Abramowitz and Stegun 7.1.27).
@@ -58,21 +68,26 @@ pub struct Shape {
 }
 
 impl<'a> Canvas<'a> {
-    /// A canvas over `px`, rows of `stride` pixels, `h` rows of `w` visible pixels.
-    pub fn new(px: &'a mut [u32], stride: usize, w: i32, h: i32) -> Self {
-        assert!(w >= 0 && h >= 0 && stride >= w as usize && px.len() >= stride * h as usize);
-        let bounds = IRect::new(0, 0, w, h);
+    /// A canvas for `part` of the window, whose pixels are `px`: rows of `stride`, the first one the top row of `part`.
+    pub fn new(px: &'a mut [u32], stride: usize, part: IRect) -> Self {
+        let (w, h) = (part.w().max(0) as usize, part.h().max(0) as usize);
+        assert!(stride >= w && px.len() + stride >= stride * h + w);
         Self {
             px,
             stride,
-            bounds,
-            clip: bounds,
+            part,
+            clip: part,
         }
+    }
+
+    /// The part of the window it covers.
+    pub fn part(&self) -> IRect {
+        self.part
     }
 
     /// Restricts painting to `clip`.
     pub fn set_clip(&mut self, clip: IRect) {
-        self.clip = clip.intersect(self.bounds);
+        self.clip = clip.intersect(self.part);
     }
 
     /// The part being painted.
@@ -80,9 +95,14 @@ impl<'a> Canvas<'a> {
         self.clip
     }
 
+    /// Where in the buffer a pixel of the window is.
+    fn index(&self, x: i32, y: i32) -> usize {
+        (y - self.part.t) as usize * self.stride + (x - self.part.l) as usize
+    }
+
     fn row(&mut self, y: i32, l: i32, r: i32) -> &mut [u32] {
-        let start = y as usize * self.stride;
-        &mut self.px[start + l as usize..start + r as usize]
+        let start = self.index(l, y);
+        &mut self.px[start..start + (r - l) as usize]
     }
 
     /// Fills `r`.
@@ -166,7 +186,8 @@ impl<'a> Canvas<'a> {
             .max(0.0);
             for (from, to, centre, sign) in [
                 (r.l, ml, r.l as f32 + radius, -1.0_f32),
-                (mr, r.r, r.r as f32 - radius, 1.0),
+                // in a circle with an odd diameter both halves have the middle column: it is drawn once
+                (mr.max(ml), r.r, r.r as f32 - radius, 1.0),
             ] {
                 for x in from.max(vis.l)..to.min(vis.r) {
                     let dx = ((x as f32 + 0.5 - centre) * sign).max(0.0);
@@ -183,27 +204,13 @@ impl<'a> Canvas<'a> {
                     if s.dashed && within < outer {
                         let along = dx.atan2(dy.max(0.001)) * radius;
                         if (along / (3 * line).max(1) as f32) as i32 % 2 == 1 {
-                            within = 0.0;
-                            if s.fill.a() == 0 {
-                                continue;
-                            }
+                            within = outer;
                         }
                     }
-                    let i = y as usize * self.stride + x as usize;
-                    let mut p = self.px[i];
-                    if s.fill.a() > 0 && within > 0.0 {
-                        p = over(p, fill, (within * s.fill.a() as f32 + 0.5) as u32);
-                    }
-                    if line > 0 && outer > within {
-                        // the outline covers what the fill left of this pixel
-                        let share = if s.fill.a() == 255 && within < 1.0 {
-                            (outer - within) / (1.0 - within)
-                        } else {
-                            outer - within
-                        };
-                        p = over(p, stroke, (share * s.stroke.a() as f32 + 0.5) as u32);
-                    }
-                    self.px[i] = p;
+                    let i = self.index(x, y);
+                    let inside = within * s.fill.a() as f32 / 255.0;
+                    let edge = (outer - within) * s.stroke.a() as f32 / 255.0;
+                    self.px[i] = over_two(self.px[i], (fill, inside), (stroke, edge));
                 }
             }
         }
@@ -359,7 +366,7 @@ impl<'a> Canvas<'a> {
                     1.0
                 };
                 if cover > 0.0 {
-                    let i = y as usize * self.stride + x as usize;
+                    let i = self.index(x, y);
                     self.px[i] = over(
                         self.px[i],
                         at((x - r.l) as f32 / w, v).0 & 0xFF_FFFF,
@@ -377,7 +384,7 @@ mod tests {
 
     fn paint(w: i32, h: i32, draw: impl FnOnce(&mut Canvas<'_>)) -> Vec<u32> {
         let mut px = vec![0u32; (w * h) as usize];
-        draw(&mut Canvas::new(&mut px, w as usize, w, h));
+        draw(&mut Canvas::new(&mut px, w as usize, IRect::new(0, 0, w, h)));
         px
     }
 
@@ -402,6 +409,28 @@ mod tests {
         });
         assert_eq!(px.iter().filter(|p| **p == 0xFF_FFFF).count(), 4);
         assert_eq!(px[0], 0);
+    }
+
+    #[test]
+    fn a_part_shows_the_same_as_the_whole() {
+        let draw = |c: &mut Canvas<'_>| {
+            c.fill(IRect::new(0, 0, 20, 20), RED);
+            c.shape(IRect::new(2, 2, 18, 18), plain(WHITE, 5.0));
+            c.shadow(IRect::new(6, 6, 10, 10), 1, 2.0, Color::rgb(0));
+            c.mask(9, 9, 3, &[255, 9, 0, 80, 7, 255], RED);
+            c.fill_with(IRect::new(12, 3, 17, 9), 2.0, |x, _| WHITE.mix(RED, x));
+        };
+        let whole = paint(20, 20, draw);
+        let part = IRect::new(7, 5, 16, 15);
+        // rows of 12 pixels, of which 9 belong to the part
+        let mut px = vec![0u32; 12 * 10];
+        draw(&mut Canvas::new(&mut px, 12, part));
+        for y in part.t..part.b {
+            for x in part.l..part.r {
+                let of_part = px[((y - part.t) * 12 + x - part.l) as usize];
+                assert_eq!(of_part, whole[(y * 20 + x) as usize], "{x} {y}");
+            }
+        }
     }
 
     #[test]
@@ -450,6 +479,31 @@ mod tests {
         for (a, b) in outlined.iter().zip(&filled) {
             assert!((a & 0xFF).abs_diff(b & 0xFF) <= 3, "{a:06X} {b:06X}");
         }
+    }
+
+    #[test]
+    fn a_circle_with_an_odd_diameter_has_no_spikes_and_blends_into_its_outline() {
+        let n = 17;
+        let shape = Shape {
+            radius: 99.0,
+            fill: WHITE,
+            line: 1,
+            stroke: RED,
+            dashed: false,
+        };
+        let px = paint(n, n, |c| c.shape(IRect::new(0, 0, n, n), shape));
+        let at = |x: usize, y: usize| px[y * n as usize + x];
+        for x in 0..n as usize {
+            for y in 0..n as usize {
+                assert_eq!(at(x, y), at(y, x), "{x} {y}");
+                assert_eq!(at(x, y), at(16 - x, y), "{x} {y}");
+            }
+        }
+        // the outline is one pixel wide at the top, and beside the middle it is part fill, part outline
+        assert_eq!(at(8, 0), 0xFF_0000);
+        assert_eq!(at(8, 1), 0xFF_FFFF);
+        let beside = at(5, 1) & 0xFF;
+        assert!(beside > 40 && beside < 250, "{:06X}", at(5, 1));
     }
 
     #[test]

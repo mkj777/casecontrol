@@ -437,6 +437,7 @@ pub struct Ui {
     icons: Vec<(*const Icon, u32, u32, Rc<Mask>)>,
     // pointer
     pointer: Option<(f32, f32)>,
+    mods: Mods,
     hover: Vec<Id>,
     press: Option<Press>,
     /// The scrollbar being dragged and where on its thumb.
@@ -444,6 +445,8 @@ pub struct Ui {
     // keyboard
     pub(crate) focus: Option<Id>,
     pub(crate) ring: bool,
+    /// The space bar chose something: the spaces that come until the next key are no text.
+    spent: bool,
     pub(crate) active: bool,
     pub(crate) edit: Option<Edit>,
     /// A selection in a selectable text: its box, both ends.
@@ -496,11 +499,13 @@ impl Ui {
             size: (w, h),
             icons: Vec::new(),
             pointer: None,
+            mods: Mods::default(),
             hover: Vec::new(),
             press: None,
             bar: None,
             focus: None,
             ring: false,
+            spent: false,
             active: true,
             edit: None,
             marked: None,
@@ -646,16 +651,16 @@ impl Ui {
         self.text_in(Id::NONE, Style::row(), text, font, Wrap::No, color);
     }
 
-    /// Adds one line of text that ends in an ellipsis where it does not fit.
+    /// Adds one line of text that ends in an ellipsis where it does not fit. Then all of it shows when the pointer
+    /// rests on it.
     pub fn text_cut(&mut self, text: &str, font: Font, color: Color) {
-        self.text_in(
-            Id::NONE,
-            Style::row().min_w(0.0),
-            text,
-            font,
-            Wrap::Ellipsis,
-            color,
-        );
+        let id = self.id(("cut", text));
+        let style = Style::row().min_w(0.0).hit();
+        self.text_in(id, style, text, font, Wrap::Ellipsis, color);
+        let cut = |n: &Node| matches!(&n.content, Content::Text { laid: Some(p), .. } if p.cut);
+        if self.node(id).is_some_and(cut) {
+            self.name_tip(id, text);
+        }
     }
 
     /// Adds text that wraps.
@@ -666,11 +671,11 @@ impl Ui {
     /// Adds text that wraps and can be selected and copied.
     pub fn text_select(&mut self, key: impl Hash, text: &str, font: Font, color: Color) {
         let id = self.id(key);
-        let style = Style::row()
-            .drag()
-            .cursor(Cursor::Text)
-            .own(Align::Start)
-            .min_w(0.0);
+        let mut style = Style::row().drag().cursor(Cursor::Text).min_w(0.0);
+        if self.nodes[self.open].style.col {
+            // only as wide as the text, so that a press beside it does not select
+            style = style.own(Align::Start);
+        }
         let style = Style {
             flags: style.flags | flag::SELECT,
             ..style
@@ -689,7 +694,7 @@ impl Ui {
         self.icon_thick(icon, size, size * 2.0 / 24.0, color);
     }
 
-    /// Adds an icon with lines `stroke` logical pixels wide.
+    /// Adds an icon with lines `stroke` logical pixels wide; with 0 its shapes are filled.
     pub fn icon_thick(&mut self, icon: &'static Icon, size: f32, stroke: f32, color: Color) {
         let (px, line) = (size * self.scale(), stroke * self.scale());
         let key = (std::ptr::from_ref(icon), px.to_bits(), line.to_bits());
@@ -812,8 +817,13 @@ impl Ui {
         hit
     }
 
+    /// Whether a text field has the focus.
+    pub(crate) fn is_typing(&self) -> bool {
+        self.edit.is_some()
+    }
+
     /// What is typed in the text field so far.
-    pub(crate) fn typing(&self, id: Id) -> Option<String> {
+    pub fn typing(&self, id: Id) -> Option<String> {
         self.edit.as_ref().filter(|e| e.id == id).map(|e| e.text.clone())
     }
 
@@ -822,6 +832,11 @@ impl Ui {
         let (_, text) = self.pending.left_text.take_if(|l| l.0 == id)?;
         self.again = true;
         Some(text)
+    }
+
+    /// The keys held down with the last input.
+    pub fn mods(&self) -> Mods {
+        self.mods
     }
 
     /// Whether the pointer moved since the last pass.
@@ -840,8 +855,12 @@ impl Ui {
         Some((key, mods))
     }
 
-    /// The key that was pressed anywhere in the window, if `want` accepts it.
+    /// The key that was pressed anywhere in the window, if `want` accepts it. An open dialog keeps every key.
     pub fn any_key(&mut self, want: impl FnOnce(Key, Mods) -> bool) -> bool {
+        self.modal.is_none() && self.take_key(want)
+    }
+
+    fn take_key(&mut self, want: impl FnOnce(Key, Mods) -> bool) -> bool {
         let hit = self.pending.key.is_some_and(|(k, m)| want(k, m));
         if hit {
             self.pending.key = None;
@@ -967,7 +986,7 @@ impl Ui {
 
     /// Whether the backdrop of the dialog was clicked or Escape was pressed.
     pub fn dismissed(&mut self, id: Id) -> bool {
-        self.clicked(id.with("backdrop")) || (self.popup.is_none() && self.any_key(|k, _| k == Key::Escape))
+        self.clicked(id.with("backdrop")) || (self.popup.is_none() && self.take_key(|k, _| k == Key::Escape))
     }
 
     /// Shows `text` below the box while the pointer is over it or it has the focus.
@@ -1012,18 +1031,23 @@ impl Ui {
         if let Some(n) = self.press.and_then(|p| self.node(p.id)) {
             return n.style.cursor;
         }
-        self.chain()
-            .first()
-            .map_or(Cursor::Arrow, |&i| self.tree[i].style.cursor)
+        let mut cursors = self.chain().into_iter().map(|i| self.tree[i].style.cursor);
+        cursors.find(|c| *c != Cursor::Arrow).unwrap_or_default()
     }
 
     /// What part of the window a point belongs to.
     pub fn region(&self, x: f32, y: f32) -> Region {
-        let hit = self
-            .roots
-            .iter()
-            .rev()
-            .find_map(|&(root, _)| self.hit(root, x, y));
+        let mut roots = self.roots.iter().rev();
+        let mut hit = roots.find_map(|&(root, _)| self.hit(root, x, y));
+        // the window can also be moved while a dialog is open
+        let backdrop = self.modal.map(|m| m.with("backdrop"));
+        if hit.is_some_and(|i| Some(self.tree[i].id) == backdrop)
+            && let Some(&(page, _)) = self.roots.first()
+        {
+            hit = self
+                .hit(page, x, y)
+                .filter(|&i| self.tree[i].style.has(flag::CAPTION));
+        }
         match hit.map(|i| self.tree[i].style) {
             Some(s) if s.has(flag::MAXIMIZE) => Region::Maximize,
             Some(s) if s.has(flag::CAPTION) => Region::Caption,
@@ -1134,6 +1158,13 @@ impl Ui {
     }
 
     fn take(&mut self, event: Event) -> bool {
+        if let Event::Move(.., mods)
+        | Event::Down(_, _, _, mods, _)
+        | Event::Up(.., mods)
+        | Event::Key(_, mods) = event
+        {
+            self.mods = mods;
+        }
         match event {
             Event::Move(x, y, mods) => {
                 if self.pointer == Some((x, y)) {
@@ -1151,7 +1182,11 @@ impl Ui {
                     self.pending.drag = Some((p.id, Phase::Move, mods));
                     return true;
                 }
-                hovering || self.hover_has(flag::TRACK)
+                // in a menu the pointer takes the highlight back from the arrow keys, also without leaving an entry
+                let menu = self
+                    .popup
+                    .is_some_and(|p| p.menu && self.hover.contains(&p.id.with("panel")));
+                hovering || menu || self.hover_has(flag::TRACK)
             }
             Event::Leave => {
                 self.pointer = None;
@@ -1169,7 +1204,7 @@ impl Ui {
                 self.up(button, mods);
                 true
             }
-            Event::Cancel => self.bar.take().is_some() | self.press.take().is_some(),
+            Event::Cancel => self.let_go(),
             Event::Wheel(x, y, notches) => {
                 self.pointer = Some((x, y));
                 self.find_hover();
@@ -1190,19 +1225,13 @@ impl Ui {
                 true
             }
             Event::Char(c) => {
-                if c.is_control() || self.focus.is_none() {
-                    return false;
-                }
-                self.pending.text = Some(c.to_string());
-                true
+                self.spent &= c == ' ';
+                !self.spent && !c.is_control() && self.put(c.to_string())
             }
-            Event::Paste(text) => {
-                self.pending.text = Some(text);
-                self.focus.is_some()
-            }
+            Event::Paste(text) => self.put(text),
             Event::Active(on) => {
                 self.active = on;
-                self.press = None;
+                self.let_go();
                 if !on && self.popup.is_some_and(|p| p.menu) {
                     self.close();
                 }
@@ -1210,6 +1239,27 @@ impl Ui {
             }
             Event::Refresh => true,
         }
+    }
+
+    /// Text for what has the focus; without one nobody gets it, not even later.
+    fn put(&mut self, text: String) -> bool {
+        let wanted = self.focus.is_some();
+        self.pending.text = wanted.then_some(text);
+        wanted
+    }
+
+    /// Something else took the pointer: a drag ends where it is, any other press never happened.
+    fn let_go(&mut self) -> bool {
+        let Some(p) = self.press else {
+            return self.bar.take().is_some();
+        };
+        if p.button == Button::Left && self.node(p.id).is_some_and(|n| n.style.has(flag::DRAG)) {
+            self.pending.drag = Some((p.id, Phase::End, self.mods));
+            self.pending.released = true;
+        } else {
+            self.press = None;
+        }
+        true
     }
 
     fn down(&mut self, button: Button, mods: Mods, clicks: u32) {
@@ -1302,8 +1352,13 @@ impl Ui {
     }
 
     fn key_down(&mut self, key: Key, mods: Mods) {
-        self.ring = true;
+        // who moves around with the keyboard has to see where the focus is
+        self.ring |= matches!(
+            key,
+            Key::Tab | Key::Left | Key::Right | Key::Up | Key::Down | Key::Home | Key::End
+        );
         self.tip_off = None;
+        self.spent = false;
         if key == Key::Escape && self.popup.is_some() {
             self.close();
             return;
@@ -1321,14 +1376,25 @@ impl Ui {
             if style.has(flag::EDIT) {
                 let at = self.caret().unwrap_or(rect);
                 self.edit_menu(at.x, at.bottom());
-            } else if style.has(flag::MENU) {
-                self.pending.menu = Some((id, rect.x + 8.0, rect.y + 8.0));
+            } else {
+                let mut i = self.tree.iter().position(|n| n.id == id).unwrap_or(NIL);
+                while i != NIL && !self.tree[i].style.has(flag::MENU) {
+                    i = self.tree[i].parent;
+                }
+                self.pending.menu = self.tree.get(i).map(|n| (n.id, n.rect.x + 8.0, n.rect.y + 8.0));
             }
             return;
         }
-        if matches!(key, Key::Enter | Key::Space) && style.has(flag::CLICK) && !style.has(flag::EDIT) {
-            self.pending.click = Some(id);
-            return;
+        if matches!(key, Key::Enter | Key::Space) && !style.has(flag::EDIT) {
+            if style.has(flag::CLICK) {
+                self.pending.click = Some(id);
+                self.spent = key == Key::Space;
+                return;
+            }
+            if id != Id::NONE && !style.has(flag::FOCUS) {
+                // out of order for a moment: that is no wish to scroll
+                return;
+            }
         }
         self.pending.key = Some((key, mods));
     }
@@ -1343,8 +1409,8 @@ impl Ui {
         let menu = self.popup.is_some_and(|p| p.menu);
         match key {
             Key::Tab if menu => self.close(),
-            Key::Tab => self.step_focus(!mods.shift, true),
-            Key::Up | Key::Down if menu => self.step_focus(key == Key::Down, true),
+            Key::Tab => self.step_focus(!mods.shift),
+            Key::Up | Key::Down if menu => self.step_focus(key == Key::Down),
             Key::Home | Key::End if menu => {
                 let all = self.focusable();
                 let to = if key == Key::Home { all.first() } else { all.last() };
@@ -1370,31 +1436,18 @@ impl Ui {
         self.again = true;
     }
 
-    fn step_focus(&mut self, forward: bool, wrap: bool) {
+    /// Moves the focus to the next or the previous control, and around at the ends.
+    fn step_focus(&mut self, forward: bool) {
         let all = self.focusable();
-        if all.is_empty() {
+        let Some(last) = all.len().checked_sub(1) else {
             return;
-        }
+        };
         let at = self.focus.and_then(|f| all.iter().position(|a| *a == f));
         let to = match (at, forward) {
-            (None, true) => 0,
-            (None, false) => all.len() - 1,
-            (Some(i), true) if i + 1 < all.len() => i + 1,
-            (Some(i), true) => {
-                if wrap {
-                    0
-                } else {
-                    i
-                }
-            }
-            (Some(0), false) => {
-                if wrap {
-                    all.len() - 1
-                } else {
-                    0
-                }
-            }
-            (Some(i), false) => i - 1,
+            (Some(i), true) if i < last => i + 1,
+            (_, true) => 0,
+            (Some(i), false) if i > 0 => i - 1,
+            (_, false) => last,
         };
         self.move_focus(Some(all[to]));
         self.show(all[to]);
@@ -1521,12 +1574,14 @@ impl Ui {
         }
     }
 
+    /// What the keyboard can reach, in order. The box it stands on counts, even if that is out of order for a moment.
     fn focusable(&self) -> Vec<Id> {
         let mut out = Vec::new();
         for r in self.active_roots() {
             self.walk(r, &mut |i| {
-                if self.tree[i].style.has(flag::FOCUS) {
-                    out.push(self.tree[i].id);
+                let n = &self.tree[i];
+                if n.style.has(flag::FOCUS) || self.focus == Some(n.id) {
+                    out.push(n.id);
                 }
             });
         }
@@ -1578,9 +1633,13 @@ impl Ui {
 
     /// Scrolls so that the box can be seen.
     fn show(&mut self, id: Id) {
-        let Some(mut i) = self.tree.iter().position(|n| n.id == id) else {
-            return;
-        };
+        if let Some(i) = self.tree.iter().position(|n| n.id == id) {
+            self.show_at(i);
+        }
+    }
+
+    /// Scrolls so that the box at `i` can be seen.
+    pub(crate) fn show_at(&mut self, mut i: usize) {
         let r = self.tree[i].rect;
         while i != NIL {
             let n = &self.tree[i];
@@ -1635,6 +1694,8 @@ impl Ui {
     }
 
     fn after_pass(&mut self, seen: Option<Id>) {
+        let tree = &self.tree;
+        self.scrolls.retain(|s| tree.iter().any(|n| n.id == s.0));
         // focus moves into and out of dialogs and panels
         if self.modal_seen != self.modal {
             if self.modal.is_none() {
@@ -1653,7 +1714,7 @@ impl Ui {
         if let Some(p) = &mut self.popup
             && std::mem::take(&mut p.fresh)
         {
-            self.enter(false);
+            self.enter(true);
             self.again = true;
         }
         if let Some((key, mods)) = self.pending.key.take() {
@@ -1672,9 +1733,9 @@ impl Ui {
         if self.pending.left.is_some() {
             self.again = true;
         }
-        // the focus stays on boxes that are there
+        // the focus stays while its box is there, also when that is out of order for a moment
         if let Some(f) = self.focus
-            && !self.node(f).is_some_and(|n| n.style.has(flag::FOCUS))
+            && self.node(f).is_none()
         {
             let modal = self.modal.is_some();
             self.move_focus(None);

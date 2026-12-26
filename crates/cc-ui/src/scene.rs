@@ -199,33 +199,31 @@ impl Scene {
         done
     }
 
-    /// Paints the parts `rects` of the scene.
-    pub fn paint(&self, canvas: &mut Canvas<'_>, fonts: &mut Fonts, rects: &[IRect]) {
-        for &r in rects {
-            for item in &self.items {
-                let part = item.area.intersect(r);
-                if part.is_empty() {
-                    continue;
-                }
-                canvas.set_clip(part);
-                match &item.step {
-                    Step::Shape(r, s) => {
-                        if s.radius == 0.0 && s.line == 0 {
-                            canvas.fill(*r, s.fill);
-                        } else {
-                            canvas.shape(*r, *s);
-                        }
+    /// Paints the part of the window that `canvas` covers.
+    pub fn paint(&self, canvas: &mut Canvas<'_>, fonts: &mut Fonts) {
+        for item in &self.items {
+            let part = item.area.intersect(canvas.part());
+            if part.is_empty() {
+                continue;
+            }
+            canvas.set_clip(part);
+            match &item.step {
+                Step::Shape(r, s) => {
+                    if s.radius == 0.0 && s.line == 0 {
+                        canvas.fill(*r, s.fill);
+                    } else {
+                        canvas.shape(*r, *s);
                     }
-                    Step::Shadow(r, dy, sigma, c) => canvas.shadow(*r, *dy, *sigma, *c),
-                    Step::Text(p, x, y, c) => fonts.draw(canvas, p, *x, *y, *c),
-                    Step::Icon(m, x, y, c) => canvas.mask(*x, *y, m.side, &m.data, *c),
-                    Step::Image(i, x, y) => canvas.image(*x, *y, i.w, &i.px),
-                    Step::Shades(r, radius, hue) => {
-                        let (white, black, pure) = (Color::rgb(0xFF_FFFF), Color::rgb(0), hue_color(*hue));
-                        canvas.fill_with(*r, *radius, |s, v| black.mix(white.mix(pure, s), 1.0 - v));
-                    }
-                    Step::Hues(r, radius) => canvas.fill_with(*r, *radius, |x, _| hue_color(x * 359.9)),
                 }
+                Step::Shadow(r, dy, sigma, c) => canvas.shadow(*r, *dy, *sigma, *c),
+                Step::Text(p, x, y, c) => fonts.draw(canvas, p, *x, *y, *c),
+                Step::Icon(m, x, y, c) => canvas.mask(*x, *y, m.side, &m.data, *c),
+                Step::Image(i, x, y) => canvas.image(*x, *y, i.w, &i.px),
+                Step::Shades(r, radius, hue) => {
+                    let (white, black, pure) = (Color::rgb(0xFF_FFFF), Color::rgb(0), hue_color(*hue));
+                    canvas.fill_with(*r, *radius, |s, v| black.mix(white.mix(pure, s), 1.0 - v));
+                }
+                Step::Hues(r, radius) => canvas.fill_with(*r, *radius, |x, _| hue_color(x * 359.9)),
             }
         }
     }

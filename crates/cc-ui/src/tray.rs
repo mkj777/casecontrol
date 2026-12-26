@@ -2,13 +2,15 @@
 #![allow(unsafe_code)]
 
 use std::mem::size_of;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
 use windows::Win32::UI::HiDpi::{GetDpiForSystem, GetSystemMetricsForDpi};
 use windows::Win32::UI::Shell::{
-    NIF_ICON, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_SETVERSION, NOTIFYICON_VERSION_4,
-    NOTIFYICONDATAW, NOTIFYICONDATAW_0, Shell_NotifyIconW,
+    NIF_ICON, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETVERSION,
+    NOTIFYICON_VERSION_4, NOTIFYICONDATAW, NOTIFYICONDATAW_0, Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, DestroyMenu, GetSystemMetrics, HICON, HMENU, IMAGE_ICON, LR_DEFAULTCOLOR,
@@ -53,11 +55,17 @@ pub enum MenuItem {
 
 /// The icon; it goes away with this value.
 #[derive(Debug)]
-pub(crate) struct Tray {
-    hwnd: HWND,
+pub(crate) struct Tray(Arc<Icon>);
+
+#[derive(Debug)]
+struct Icon {
+    /// The window that hears the clicks, and the picture. Kept as numbers, because the icon is added by another thread.
+    hwnd: isize,
+    picture: isize,
     msg: u32,
-    icon: HICON,
     tip: &'static str,
+    /// False once the icon is to be gone. Held while the taskbar is asked for something.
+    wanted: Mutex<bool>,
 }
 
 /// Loads the program's icon in the size closest to `px`.
@@ -76,24 +84,46 @@ impl Tray {
     pub(crate) fn add(hwnd: HWND, msg: u32, icon: u16, tip: &'static str) -> Self {
         // SAFETY: a plain query.
         let px = unsafe { GetSystemMetricsForDpi(SM_CXSMICON, GetDpiForSystem()) };
-        let tray = Self {
-            hwnd,
+        let tray = Self(Arc::new(Icon {
+            hwnd: hwnd.0 as isize,
+            picture: load_icon(icon, px).unwrap_or_default().0 as isize,
             msg,
-            icon: load_icon(icon, px).unwrap_or_default(),
             tip,
-        };
+            wanted: Mutex::new(true),
+        }));
         tray.again();
         tray
     }
 
+    /// Shows the icon, also again after the taskbar was started anew. A thread of its own does it: the taskbar can take
+    /// long to answer, above all while Windows starts, and may not answer at all.
+    pub(crate) fn again(&self) {
+        let icon = self.0.clone();
+        let add = move || {
+            for pause in [0, 1, 2, 4, 8, 16] {
+                std::thread::sleep(Duration::from_secs(pause));
+                let wanted = icon.wanted.lock().unwrap_or_else(PoisonError::into_inner);
+                if !*wanted || icon.add() {
+                    return;
+                }
+            }
+            tracing::warn!("the icon could not be added to the notification area");
+        };
+        if let Err(err) = std::thread::Builder::new().name("cc-tray".into()).spawn(add) {
+            tracing::warn!(%err, "the icon could not be added to the notification area");
+        }
+    }
+}
+
+impl Icon {
     fn data(&self) -> NOTIFYICONDATAW {
         let mut data = NOTIFYICONDATAW {
             cbSize: size_of::<NOTIFYICONDATAW>() as u32,
-            hWnd: self.hwnd,
+            hWnd: HWND(self.hwnd as *mut _),
             uID: ICON_ID,
             uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP,
             uCallbackMessage: self.msg,
-            hIcon: self.icon,
+            hIcon: HICON(self.picture as *mut _),
             Anonymous: NOTIFYICONDATAW_0 {
                 uVersion: NOTIFYICON_VERSION_4,
             },
@@ -106,23 +136,23 @@ impl Tray {
         data
     }
 
-    /// Shows the icon again, after the taskbar was started anew.
-    pub(crate) fn again(&self) {
+    /// Asks the taskbar to show the icon. Whether it does; an icon it already has counts.
+    fn add(&self) -> bool {
         let data = self.data();
         // SAFETY: `data` lives through the calls.
         unsafe {
-            if !Shell_NotifyIconW(NIM_ADD, &data).as_bool() {
-                tracing::warn!("the icon could not be added to the notification area");
-            }
-            let _ = Shell_NotifyIconW(NIM_SETVERSION, &data);
+            let there =
+                Shell_NotifyIconW(NIM_ADD, &data).as_bool() || Shell_NotifyIconW(NIM_MODIFY, &data).as_bool();
+            there && Shell_NotifyIconW(NIM_SETVERSION, &data).as_bool()
         }
     }
 }
 
 impl Drop for Tray {
     fn drop(&mut self) {
+        *self.0.wanted.lock().unwrap_or_else(PoisonError::into_inner) = false;
         // SAFETY: the data names the icon that was added.
-        let _ = unsafe { Shell_NotifyIconW(NIM_DELETE, &self.data()) };
+        let _ = unsafe { Shell_NotifyIconW(NIM_DELETE, &self.0.data()) };
     }
 }
 

@@ -63,6 +63,8 @@ pub const ROUND: f32 = 999.0;
 pub const CONTROL: f32 = 36.0;
 /// Height of small buttons and menu entries.
 pub const CONTROL_SM: f32 = 28.0;
+/// Height of the strip at the top that takes the place of a title bar.
+pub const TITLEBAR: f32 = 32.0;
 /// Side of icon buttons.
 pub const ICON_BUTTON: f32 = 32.0;
 /// Side of icons.

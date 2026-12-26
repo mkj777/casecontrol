@@ -1,8 +1,9 @@
 //! The window: Win32 messages in, pixels out.
 //!
 //! There is one hidden top-level window for the whole life of the program. It owns the icon in the notification area
-//! and hears about the end of the session. Everything that is needed to draw (fonts, the pixel buffer, the
-//! description) exists only while the window is on screen and goes when it is hidden.
+//! and hears about the end of the session. Everything that is needed to draw (fonts, the description, the strip that
+//! is painted) exists only while the window is on screen and goes when it is hidden. There is no picture of the whole
+//! window: Windows keeps one anyway, and what it asks for again is painted again.
 //!
 //! The frame is Windows' own (shadow, round corners, resizing, snapping); only the title bar is part of the page.
 //!
@@ -15,17 +16,21 @@ use std::collections::VecDeque;
 use std::mem::size_of;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmFlush, DwmSetWindowAttribute};
+use windows::Win32::Graphics::Dwm::{
+    DWMWA_TRANSITIONS_FORCEDISABLED, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWINDOWATTRIBUTE, DwmFlush,
+    DwmSetWindowAttribute,
+};
 use windows::Win32::Graphics::Gdi::{
     BITMAPINFO, BITMAPINFOHEADER, BeginPaint, BitBlt, ClientToScreen, CreateCompatibleDC, CreateDIBSection,
-    DIB_RGB_COLORS, DeleteDC, DeleteObject, EndPaint, GetDC, GetMonitorInfoW, HBITMAP, HDC, HGDIOBJ,
-    MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, PAINTSTRUCT, ReleaseDC, SRCCOPY,
-    ScreenToClient, SelectObject,
+    DIB_RGB_COLORS, DeleteDC, DeleteObject, EndPaint, GdiFlush, GetDC, GetMonitorInfoW, HBITMAP, HDC,
+    HGDIOBJ, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, PAINTSTRUCT, ReleaseDC, SRCCOPY,
+    ScreenToClient, SelectObject, UpdateWindow, ValidateRect,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Memory::{HeapOptimizeResources, HeapSetInformation};
 use windows::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::{
@@ -33,7 +38,8 @@ use windows::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext,
 };
 use windows::Win32::UI::Input::Ime::{
-    CFS_POINT, COMPOSITIONFORM, ImmGetContext, ImmReleaseContext, ImmSetCompositionWindow,
+    CFS_POINT, COMPOSITIONFORM, HIMC, IACE_DEFAULT, ImmAssociateContextEx, ImmGetContext, ImmReleaseContext,
+    ImmSetCompositionWindow,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetDoubleClickTime, GetFocus, GetKeyState, ReleaseCapture, SetCapture, TME_LEAVE, TME_NONCLIENT,
@@ -46,20 +52,21 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CREATESTRUCTW, CS_OWNDC, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-    GWLP_USERDATA, GetClientRect, GetMessageTime, GetMessageW, GetWindowLongPtrW, GetWindowRect, HTBOTTOM,
-    HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT, HTMAXBUTTON, HTRIGHT, HTTOP, HTTOPLEFT,
-    HTTOPRIGHT, IDC_ARROW, IDC_CROSS, IDC_HAND, IDC_IBEAM, IsIconic, IsZoomed, KillTimer, LoadCursorW,
-    MB_ICONERROR, MB_OK, MINMAXINFO, MSG, MessageBoxW, NCCALCSIZE_PARAMS, PostMessageW, PostQuitMessage,
-    RegisterClassExW, RegisterWindowMessageW, SIZE_MINIMIZED, SM_CXDOUBLECLK, SM_CXICON, SM_CXPADDEDBORDER,
-    SM_CXSIZEFRAME, SM_CXSMICON, SM_CYSIZEFRAME, SPI_GETWHEELSCROLLLINES, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE,
-    SW_RESTORE, SW_SHOW, SWP_NOACTIVATE, SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetCursor,
-    SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, SystemParametersInfoW,
-    TranslateMessage, WM_APP, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_CONTEXTMENU, WM_DESTROY,
-    WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_GETOBJECT, WM_IME_STARTCOMPOSITION, WM_KEYDOWN,
+    GCLP_HICON, GCLP_HICONSM, GWLP_USERDATA, GetClassLongPtrW, GetClientRect, GetMessageTime, GetMessageW,
+    GetWindowLongPtrW, GetWindowRect, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT,
+    HTMAXBUTTON, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, ICON_BIG, IDC_ARROW, IDC_CROSS, IDC_HAND, IDC_IBEAM,
+    IsIconic, IsWindowVisible, IsZoomed, KillTimer, LoadCursorW, MB_ICONERROR, MB_OK, MINMAXINFO, MSG,
+    MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SIZE_MINIMIZED,
+    SM_CXDOUBLECLK, SM_CXICON, SM_CXPADDEDBORDER, SM_CXSIZEFRAME, SM_CXSMICON, SM_CYSIZEFRAME,
+    SPI_GETWHEELSCROLLLINES, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOWNA, SWP_NOACTIVATE,
+    SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetCoalescableTimer, SetCursor, SetForegroundWindow,
+    SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, SystemParametersInfoW, TranslateMessage, WM_APP,
+    WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_CONTEXTMENU, WM_DESTROY, WM_DPICHANGED, WM_ENDSESSION,
+    WM_ERASEBKGND, WM_GETICON, WM_GETMINMAXINFO, WM_GETOBJECT, WM_IME_STARTCOMPOSITION, WM_KEYDOWN,
     WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCACTIVATE, WM_NCCALCSIZE,
     WM_NCCREATE, WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE,
-    WM_NCMOUSEMOVE, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SETFOCUS, WM_SETTINGCHANGE,
-    WM_SIZE, WM_SYSKEYDOWN, WM_TIMER, WM_XBUTTONUP, WNDCLASSEXW, WS_OVERLAPPEDWINDOW,
+    WM_NCMOUSEMOVE, WM_PAINT, WM_QUERYENDSESSION, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SETFOCUS,
+    WM_SETTINGCHANGE, WM_SIZE, WM_SYSKEYDOWN, WM_TIMER, WM_XBUTTONUP, WNDCLASSEXW, WS_OVERLAPPEDWINDOW,
 };
 use windows::core::{HSTRING, PCWSTR, Result, w};
 
@@ -81,8 +88,10 @@ const WM_TRAY: u32 = WM_APP + 2;
 const WM_READY: u32 = WM_APP + 3;
 /// A screen reader asked for something.
 const WM_ACCESS: u32 = WM_APP + 4;
-/// The one timer.
+/// The timer of what is on screen.
 const TIMER: usize = 1;
+/// The timer of [`App::tick`].
+const TICK: usize = 2;
 /// Dots per inch at 100 %.
 const DPI: f32 = 96.0;
 
@@ -98,6 +107,22 @@ pub trait App: View {
     fn tray_menu(&mut self) -> Vec<MenuItem>;
     /// An entry of that menu was chosen.
     fn tray_chosen(&mut self, win: &mut Control<'_>, id: u32);
+    /// [`Options::every`] has passed again.
+    fn tick(&mut self, win: &mut Control<'_>);
+    /// News about the end of the user's session.
+    fn session(&mut self, win: &mut Control<'_>, news: Session);
+}
+
+/// Whether the user's session ends (sign-out, shutdown), or an installer needs the program out of the way. The number
+/// holds Windows' `ENDSESSION_*` flags, which tell these apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Session {
+    /// Windows asks whether it may end. It always may.
+    MayEnd(u32),
+    /// It ends now. The process can be gone as soon as the handler returns.
+    Ends(u32),
+    /// It does not end after all.
+    Stays(u32),
 }
 
 /// What the window looks like from outside.
@@ -113,6 +138,8 @@ pub struct Options {
     pub min: (f32, f32),
     /// Resource id of the icon.
     pub icon: u16,
+    /// How often [`App::tick`] is called, also while the window is hidden. Windows may join it with other work.
+    pub every: Duration,
 }
 
 /// What a handler asks of the window. It happens when the handler has returned.
@@ -182,25 +209,27 @@ enum Action {
     Raise(Events),
 }
 
-/// The pixel buffer behind the window.
-struct Surface {
+/// The pixels in which the window is painted, one strip after the other. They stay in the processor's cache.
+struct Strip {
     dc: HDC,
     bitmap: HBITMAP,
     before: HGDIOBJ,
     px: *mut u32,
     w: i32,
-    h: i32,
 }
 
-impl Surface {
-    fn new(w: i32, h: i32) -> Result<Self> {
-        // some room, so that not every step of a resize needs a new buffer
-        let (w, h) = ((w.max(1) + 127) & !127, (h.max(1) + 63) & !63);
+impl Strip {
+    /// Rows of a strip.
+    const ROWS: i32 = 64;
+
+    fn new(w: i32) -> Result<Self> {
+        // some room, so that not every step of a resize needs a new one
+        let w = (w.max(1) + 255) & !255;
         let info = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
                 biSize: size_of::<BITMAPINFOHEADER>() as u32,
                 biWidth: w,
-                biHeight: -h,
+                biHeight: -Self::ROWS,
                 biPlanes: 1,
                 biBitCount: 32,
                 ..BITMAPINFOHEADER::default()
@@ -226,23 +255,27 @@ impl Surface {
                 before,
                 px: px.cast(),
                 w,
-                h,
             })
         }
     }
 
-    fn pixels(&mut self) -> &mut [u32] {
-        // SAFETY: the bitmap has exactly `w * h` pixels of 32 bits and lives as long as `self`.
-        unsafe { std::slice::from_raw_parts_mut(self.px, (self.w * self.h) as usize) }
-    }
-
-    fn show(&self, to: HDC, r: IRect) {
-        // SAFETY: both device contexts are alive.
-        let _ = unsafe { BitBlt(to, r.l, r.t, r.w(), r.h(), Some(self.dc), r.l, r.t, SRCCOPY) };
+    /// Paints `part` of the scene to the window.
+    fn paint(&mut self, to: HDC, scene: &Scene, fonts: &mut Fonts, part: IRect) {
+        for top in (part.t..part.b).step_by(Self::ROWS as usize) {
+            let r = IRect::new(part.l, top, part.r, part.b.min(top + Self::ROWS));
+            // SAFETY: the bitmap has `w * ROWS` pixels of 32 bits and lives as long as `self`; Windows is done with
+            // the last strip after `GdiFlush`. Both device contexts are alive.
+            unsafe {
+                let _ = GdiFlush();
+                let px = std::slice::from_raw_parts_mut(self.px, (self.w * Self::ROWS) as usize);
+                scene.paint(&mut Canvas::new(px, self.w as usize, r), fonts);
+                let _ = BitBlt(to, r.l, r.t, r.w(), r.h(), Some(self.dc), 0, 0, SRCCOPY);
+            }
+        }
     }
 }
 
-impl Drop for Surface {
+impl Drop for Strip {
     fn drop(&mut self) {
         // SAFETY: the objects were created in `new` and nobody else has them.
         unsafe {
@@ -256,7 +289,8 @@ impl Drop for Surface {
 /// Everything that exists only while the window is on screen.
 struct Screen {
     ui: Ui,
-    surface: Surface,
+    strip: Strip,
+    /// What the window shows.
     scene: Scene,
     /// Size of the content in device pixels.
     size: (i32, i32),
@@ -280,6 +314,8 @@ struct State {
     clicks: (i32, i32, i32, u32),
     cursor: Cursor,
     timer: bool,
+    /// The window has an input method; only while a text field has the focus.
+    ime: bool,
 }
 
 struct Host {
@@ -300,10 +336,11 @@ pub fn run<A: App + 'static>(
     // procedure is the only user of the pointer it is given.
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let dpi = GetDpiForSystem();
         let instance: HINSTANCE = GetModuleHandleW(None)?.into();
         let class = HSTRING::from(options.class);
         let icon = |metric| {
-            let px = GetSystemMetricsForDpi(metric, GetDpiForSystem());
+            let px = GetSystemMetricsForDpi(metric, dpi);
             crate::tray::load_icon(options.icon, px).unwrap_or_default()
         };
         let wc = WNDCLASSEXW {
@@ -324,6 +361,7 @@ pub fn run<A: App + 'static>(
             todo: RefCell::default(),
             taskbar_created: RegisterWindowMessageW(w!("TaskbarCreated")),
         };
+        let (w, h) = window_size(options.size, dpi);
         let hwnd = CreateWindowExW(
             Default::default(),
             &class,
@@ -331,22 +369,17 @@ pub fn run<A: App + 'static>(
             WS_OVERLAPPEDWINDOW,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
-            CW_USEDEFAULT,
-            CW_USEDEFAULT,
+            w,
+            h,
             None,
             None,
             Some(instance),
             Some((&raw const host).cast()),
         )?;
-        let dark = 1i32;
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_USE_IMMERSIVE_DARK_MODE,
-            (&raw const dark).cast(),
-            size_of::<i32>() as u32,
-        );
+        set_flag(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, true);
+        set_ime(hwnd, false);
+        fit_window(hwnd, options.size);
         let scale = GetDpiForWindow(hwnd) as f32 / DPI;
-        size_window(hwnd, options.size, scale);
         let sent = Arc::new(AtomicBool::new(false));
         let waker = Waker {
             hwnd: hwnd.0 as isize,
@@ -366,7 +399,7 @@ pub fn run<A: App + 'static>(
             options,
             screen: None,
             reader: None,
-            tray: Some(Tray::add(hwnd, WM_TRAY, options.icon, options.title)),
+            tray: None,
             sent,
             scale,
             visible: false,
@@ -375,9 +408,16 @@ pub fn run<A: App + 'static>(
             clicks: (0, 0, 0, 0),
             cursor: Cursor::Arrow,
             timer: false,
+            ime: false,
         });
         host.todo.borrow_mut().append(&mut todo);
+        // a minute more or less does not matter, so Windows need not wake the processor just for this
+        let every = options.every.as_millis() as u32;
+        SetCoalescableTimer(Some(hwnd), TICK, every, None, 60_000);
         host.act(hwnd);
+        // after the window, because the taskbar takes its time to answer
+        let tray = Tray::add(hwnd, WM_TRAY, options.icon, options.title);
+        host.with(|s| s.tray = Some(tray));
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
             let _ = TranslateMessage(&msg);
@@ -408,11 +448,24 @@ fn post(hwnd: HWND, msg: u32) {
     let _ = unsafe { PostMessageW(Some(hwnd), msg, WPARAM(0), LPARAM(0)) };
 }
 
-/// Width of the invisible resize border at `scale`.
-fn frame(hwnd: HWND) -> (i32, i32) {
+/// Turns on or off something the compositor does with the window.
+fn set_flag(hwnd: HWND, flag: DWMWINDOWATTRIBUTE, on: bool) {
+    let on = i32::from(on);
+    // SAFETY: `on` is a local that lives through the call.
+    let _ = unsafe { DwmSetWindowAttribute(hwnd, flag, (&raw const on).cast(), size_of::<i32>() as u32) };
+}
+
+/// Gives the window the user's input method or takes it away. Without a text field it is only in the way.
+fn set_ime(hwnd: HWND, on: bool) {
+    let how = if on { IACE_DEFAULT } else { 0 };
+    // SAFETY: a plain call on the living window; no context of our own is passed.
+    let _ = unsafe { ImmAssociateContextEx(hwnd, HIMC::default(), how) };
+}
+
+/// Width of the invisible resize border.
+fn frame(dpi: u32) -> (i32, i32) {
     // SAFETY: plain queries.
     unsafe {
-        let dpi = GetDpiForWindow(hwnd);
         let pad = GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
         (
             GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi) + pad,
@@ -434,19 +487,33 @@ fn monitor_of(hwnd: HWND) -> MONITORINFO {
     monitor
 }
 
-/// Gives the new window its size, not larger than the screen's free area, and moves it into that area.
-fn size_window(hwnd: HWND, size: (f32, f32), scale: f32) {
-    let (fx, fy) = frame(hwnd);
+/// Size of a window with a content of `size`, in device pixels.
+fn window_size(size: (f32, f32), dpi: u32) -> (i32, i32) {
+    let (fx, fy) = frame(dpi);
+    let px = |v: f32| (v * dpi as f32 / DPI).round() as i32;
+    (px(size.0) + 2 * fx, px(size.1) + fy)
+}
+
+/// Makes the new window fit the screen Windows put it on: another scale than the main screen's, or too little room.
+fn fit_window(hwnd: HWND, size: (f32, f32)) {
     let area = monitor_of(hwnd).rcWork;
-    let mut r = RECT::default();
-    // SAFETY: `r` is a local that lives through the call.
+    let mut now = RECT::default();
+    // SAFETY: `now` is a local that lives through the call.
     unsafe {
-        let _ = GetWindowRect(hwnd, &mut r);
-        let w = ((size.0 * scale).round() as i32 + 2 * fx).min(area.right - area.left);
-        let h = ((size.1 * scale).round() as i32 + fy).min(area.bottom - area.top);
-        let x = r.left.min(area.right - w).max(area.left);
-        let y = r.top.min(area.bottom - h).max(area.top);
-        let _ = SetWindowPos(hwnd, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+        let _ = GetWindowRect(hwnd, &mut now);
+        let (w, h) = window_size(size, GetDpiForWindow(hwnd));
+        let (w, h) = (w.min(area.right - area.left), h.min(area.bottom - area.top));
+        let x = now.left.min(area.right - w).max(area.left);
+        let y = now.top.min(area.bottom - h).max(area.top);
+        let fits = RECT {
+            left: x,
+            top: y,
+            right: x + w,
+            bottom: y + h,
+        };
+        if fits != now {
+            let _ = SetWindowPos(hwnd, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+        }
     }
 }
 
@@ -516,7 +583,7 @@ impl State {
         }
     }
 
-    /// Paints what changed into the buffer and copies it to the window.
+    /// Shows what changed.
     fn present(&mut self, todo: &RefCell<VecDeque<Action>>) {
         let Some(s) = &mut self.screen else {
             return;
@@ -533,21 +600,26 @@ impl State {
             });
         }
         let scene = s.ui.scene(s.size.0, s.size.1);
-        let changed = scene.changes(&s.scene);
-        if !changed.is_empty() {
-            let stride = s.surface.w as usize;
-            let mut canvas = Canvas::new(s.surface.pixels(), stride, s.size.0, s.size.1);
-            scene.paint(&mut canvas, &mut s.ui.fonts, &changed);
-            // SAFETY: the window is alive; the context is released right after.
-            unsafe {
-                let dc = GetDC(Some(self.hwnd));
-                for r in changed {
-                    s.surface.show(dc, r);
+        // SAFETY: the window is alive; the context is released right after. A window that is not on screen is painted
+        // when Windows asks for it.
+        unsafe {
+            if IsWindowVisible(self.hwnd).as_bool() && !IsIconic(self.hwnd).as_bool() {
+                let changed = scene.changes(&s.scene);
+                if !changed.is_empty() {
+                    let dc = GetDC(Some(self.hwnd));
+                    for r in changed {
+                        s.strip.paint(dc, &scene, &mut s.ui.fonts, r);
+                    }
+                    ReleaseDC(Some(self.hwnd), dc);
                 }
-                ReleaseDC(Some(self.hwnd), dc);
             }
         }
         s.scene = scene;
+        let typing = s.ui.is_typing();
+        if typing != self.ime {
+            self.ime = typing;
+            set_ime(self.hwnd, typing);
+        }
         if let Some(events) = self.reader.as_mut().and_then(|r| r.update(&s.ui)) {
             todo.borrow_mut().push_back(Action::Raise(events));
         }
@@ -595,7 +667,7 @@ impl State {
         ui.resize(&mut *self.app, w, h);
         self.screen = Some(Screen {
             ui,
-            surface: Surface::new(size.0, size.1)?,
+            strip: Strip::new(size.0)?,
             scene: Scene::default(),
             size,
         });
@@ -610,19 +682,17 @@ impl State {
         let Some(s) = &mut self.screen else {
             return;
         };
-        if size.0 > s.surface.w
-            || size.1 > s.surface.h
-            || size.0 + 512 < s.surface.w
-            || size.1 + 512 < s.surface.h
-        {
-            match Surface::new(size.0, size.1) {
-                Ok(new) => s.surface = new,
+        if size == s.size && maximized == s.ui.maximized {
+            return;
+        }
+        if size.0 > s.strip.w || size.0 + 512 < s.strip.w {
+            match Strip::new(size.0) {
+                Ok(new) => s.strip = new,
                 Err(e) => {
                     tracing::error!(error = %e, "no memory for the window's pixels");
                     return;
                 }
             }
-            s.scene = Scene::default();
         }
         s.size = size;
         s.ui.maximized = maximized;
@@ -632,12 +702,16 @@ impl State {
             size.1 as f32 / self.scale,
         );
         self.present(todo);
+        // SAFETY: the window is alive. All of it was just painted, so Windows need not ask for the new parts.
+        let _ = unsafe { ValidateRect(Some(self.hwnd), None) };
     }
 
     fn rescale(&mut self, scale: f32) {
         self.scale = scale;
         if let Some(s) = &mut self.screen {
             s.ui.set_scale(scale);
+            // the same number of pixels is another size now
+            s.size = (0, 0);
         }
     }
 
@@ -683,7 +757,8 @@ impl State {
 
     /// Which part of the window a point (in client pixels) is.
     fn hit_test(&self, x: i32, y: i32) -> u32 {
-        let (fx, fy) = frame(self.hwnd);
+        // SAFETY: a plain query.
+        let (fx, fy) = frame(unsafe { GetDpiForWindow(self.hwnd) });
         // SAFETY: a plain query.
         let maximized = unsafe { IsZoomed(self.hwnd).as_bool() };
         let (px, py) = self.point(x, y);
@@ -802,7 +877,7 @@ impl Host {
                     Action::Move(r) => {
                         let (w, h) = (r.right - r.left, r.bottom - r.top);
                         let _ = SetWindowPos(hwnd, None, r.left, r.top, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
-                        // the same size can still be another scale
+                        // Windows sends no message when the size stays the same
                         self.with(|s| s.resized(&self.todo));
                     }
                     Action::TrayMenu(x, y) => {
@@ -854,24 +929,39 @@ impl Host {
         }
         // SAFETY: plain calls on the living window, made while nothing is borrowed.
         unsafe {
-            let how = if IsIconic(hwnd).as_bool() {
-                SW_RESTORE
-            } else {
-                SW_SHOW
-            };
-            let _ = ShowWindow(hwnd, how);
+            // First the picture, then the keyboard: getting the focus takes Windows longer than all the rest. It would
+            // also blend the window in slowly.
+            if !IsWindowVisible(hwnd).as_bool() {
+                set_flag(hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, true);
+                let _ = ShowWindow(hwnd, SW_SHOWNA);
+                let _ = UpdateWindow(hwnd);
+                set_flag(hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, false);
+            }
+            if IsIconic(hwnd).as_bool() {
+                let _ = ShowWindow(hwnd, SW_RESTORE);
+            }
             let _ = SetForegroundWindow(hwnd);
-            let _ = windows::Win32::Graphics::Gdi::UpdateWindow(hwnd);
         }
         post(hwnd, WM_READY);
     }
 }
 
-/// Lets go of memory pages that are not needed while nothing is on screen. Windows takes them back otherwise too, but
-/// only when other programs run short.
+/// Lets go of memory that is not needed while nothing is on screen: what the heaps keep for later, then the pages that
+/// are in use but not used now. Windows takes both back otherwise too, but only when other programs run short.
 pub fn give_back_memory() {
-    // SAFETY: the pseudo handle of this process; the two values ask for exactly this.
-    let _ = unsafe { SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX) };
+    /// `HEAP_OPTIMIZE_RESOURCES_INFORMATION`: the version and no flags.
+    const ALL_CACHES: [u32; 2] = [1, 0];
+    // SAFETY: no heap means every heap, for which the value is as above. Then the pseudo handle of this process; the
+    // two values ask for exactly this.
+    unsafe {
+        let _ = HeapSetInformation(
+            None,
+            HeapOptimizeResources,
+            Some(ALL_CACHES.as_ptr().cast()),
+            size_of_val(&ALL_CACHES),
+        );
+        let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
+    }
 }
 
 /// Sends a pressed mouse button to the interface.
@@ -922,7 +1012,9 @@ fn to_client(hwnd: HWND, l: LPARAM) -> (i32, i32) {
     (p.x, p.y)
 }
 
-fn key_down(host: &Host, hwnd: HWND, vk: u16, system: bool) -> bool {
+fn key_down(host: &Host, hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> bool {
+    let vk = w.0 as u16;
+    let again = l.0 & (1 << 30) != 0;
     let mut m = mods();
     let alt = held(VK_MENU);
     // AltGr is Ctrl+Alt and types characters
@@ -933,10 +1025,12 @@ fn key_down(host: &Host, hwnd: HWND, vk: u16, system: bool) -> bool {
         VK_RIGHT if alt => Some(Key::Forward),
         VK_BROWSER_BACK => Some(Key::Back),
         VK_BROWSER_FORWARD => Some(Key::Forward),
-        _ if system => None,
+        _ if msg == WM_SYSKEYDOWN => None,
         _ => key_of(vk, m.ctrl),
     };
     match key {
+        // a key that is held down moves and deletes again and again, but it chooses only once
+        Some(Key::Enter | Key::Space | Key::Menu) if again => {}
         Some(Key::Letter('v')) => host.paste(hwnd),
         Some(k) => host.input(Event::Key(k, m)),
         None => return false,
@@ -990,17 +1084,18 @@ fn message(host: &Host, hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> Option<LR
     let (lx, ly) = (low(l.0 as usize), high(l.0 as usize));
     match msg {
         // ---- frame
-        WM_NCCALCSIZE if w.0 != 0 => {
-            // SAFETY: with `wParam` TRUE Windows passes these parameters, to be changed in place. `DefWindowProcW`
-            // takes off the frame on all sides; the upper side is given back, so the title bar is part of the page.
+        WM_NCCALCSIZE => {
+            // SAFETY: Windows passes a rectangle to be changed in place, alone or as the first of its parameters.
+            // `DefWindowProcW` takes off the frame on all sides; the upper side is given back, so the title bar is
+            // part of the page.
             unsafe {
-                let p = l.0 as *mut NCCALCSIZE_PARAMS;
-                let top = (*p).rgrc[0].top;
+                let r = l.0 as *mut RECT;
+                let top = (*r).top;
                 DefWindowProcW(hwnd, msg, w, l);
-                let r = &mut (*p).rgrc[0];
+                let r = &mut *r;
                 r.top = top;
                 if IsZoomed(hwnd).as_bool() {
-                    r.top += frame(hwnd).1;
+                    r.top += frame(GetDpiForWindow(hwnd)).1;
                     keep_taskbar_edge(hwnd, r);
                 }
             }
@@ -1021,7 +1116,8 @@ fn message(host: &Host, hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> Option<LR
         }
         WM_GETMINMAXINFO => {
             host.with(|s| {
-                let (fx, fy) = frame(hwnd);
+                // SAFETY: a plain query.
+                let (fx, fy) = frame(unsafe { GetDpiForWindow(hwnd) });
                 // SAFETY: Windows passes this structure to be changed in place.
                 let info = unsafe { &mut *(l.0 as *mut MINMAXINFO) };
                 info.ptMinTrackSize = POINT {
@@ -1045,15 +1141,27 @@ fn message(host: &Host, hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> Option<LR
             done
         }
         WM_ERASEBKGND => Some(LRESULT(1)),
+        // Programs that list windows ask for this again and again, and up to three times without an answer.
+        WM_GETICON => {
+            let big = w.0 as u32 == ICON_BIG;
+            // SAFETY: a plain query.
+            let icon = unsafe { GetClassLongPtrW(hwnd, if big { GCLP_HICON } else { GCLP_HICONSM }) };
+            Some(LRESULT(icon as isize))
+        }
         WM_PAINT => {
+            host.with(|s| s.resized(&host.todo));
             let mut ps = PAINTSTRUCT::default();
             // SAFETY: `ps` is a local; `EndPaint` follows in every case.
             unsafe {
                 let dc = BeginPaint(hwnd, &mut ps);
                 host.with(|s| {
-                    if let Some(s) = &s.screen {
+                    if let Some(s) = &mut s.screen {
                         let r = ps.rcPaint;
-                        s.surface.show(dc, IRect::new(r.left, r.top, r.right, r.bottom));
+                        let r = IRect::new(r.left, r.top, r.right, r.bottom);
+                        s.strip.paint(dc, &s.scene, &mut s.ui.fonts, r);
+                    } else {
+                        // another program made the hidden window visible
+                        host.todo.borrow_mut().push_back(Action::Show);
                     }
                 });
                 let _ = EndPaint(hwnd, &ps);
@@ -1150,8 +1258,7 @@ fn message(host: &Host, hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> Option<LR
             Some(LRESULT(1))
         }
         // ---- keyboard
-        WM_KEYDOWN => key_down(host, hwnd, w.0 as u16, false).then_some(LRESULT(0)),
-        WM_SYSKEYDOWN => key_down(host, hwnd, w.0 as u16, true).then_some(LRESULT(0)),
+        WM_KEYDOWN | WM_SYSKEYDOWN => key_down(host, hwnd, msg, w, l).then_some(LRESULT(0)),
         WM_CHAR => {
             // characters outside the first 65536 come in two halves
             let unit = w.0 as u16;
@@ -1183,6 +1290,20 @@ fn message(host: &Host, hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> Option<LR
         WM_TIMER if w.0 == TIMER => {
             host.input(Event::Refresh);
             done
+        }
+        WM_TIMER if w.0 == TICK => {
+            host.with(|s| s.control(&host.todo, |app, win| app.tick(win)));
+            done
+        }
+        WM_QUERYENDSESSION | WM_ENDSESSION => {
+            let flags = l.0 as u32;
+            let news = match msg {
+                WM_QUERYENDSESSION => Session::MayEnd(flags),
+                _ if w.0 != 0 => Session::Ends(flags),
+                _ => Session::Stays(flags),
+            };
+            host.with(|s| s.control(&host.todo, |app, win| app.session(win, news)));
+            Some(LRESULT(isize::from(msg == WM_QUERYENDSESSION)))
         }
         WM_SETTINGCHANGE => {
             host.input(Event::Refresh);

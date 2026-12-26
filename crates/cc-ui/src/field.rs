@@ -277,9 +277,7 @@ impl Ui {
             theme::DANGER
         } else if look.disabled {
             theme::BORDER
-        } else if focused {
-            theme::ACCENT
-        } else if self.hovered(id) {
+        } else if self.hovered(id) && !focused {
             theme::TEXT_DISABLED
         } else {
             theme::BORDER_STRONG

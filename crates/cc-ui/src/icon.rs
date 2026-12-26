@@ -220,8 +220,8 @@ pub struct Mask {
     pub data: Vec<u8>,
 }
 
-/// Draws `icon` `size` device pixels large with `stroke` device pixels wide lines. The mask starts one pixel left of
-/// and above the icon's own corner.
+/// Draws `icon` `size` device pixels large with `stroke` device pixels wide lines; without a stroke its shapes are
+/// filled. The mask starts one pixel left of and above the icon's own corner.
 pub fn draw(icon: &Icon, size: f32, stroke: f32) -> Mask {
     let side = size.ceil() as usize + 2;
     let k = size / GRID;
@@ -232,7 +232,7 @@ pub fn draw(icon: &Icon, size: f32, stroke: f32) -> Mask {
         .collect();
     let mut best = vec![f32::MAX; side * side];
     let reach = half + 1.0;
-    for ((ax, ay), (bx, by)) in lines {
+    for &((ax, ay), (bx, by)) in &lines {
         let (dx, dy) = (bx - ax, by - ay);
         let len = dx * dx + dy * dy;
         let range = |lo: f32, hi: f32| {
@@ -255,10 +255,24 @@ pub fn draw(icon: &Icon, size: f32, stroke: f32) -> Mask {
             }
         }
     }
-    let data = best
-        .into_iter()
-        .map(|d| ((half + 0.5 - d.sqrt()).clamp(0.0, 1.0) * stroke.min(1.0) * 255.0) as u8)
-        .collect();
+    let inside = |i: usize| {
+        let (x, y) = ((i % side) as f32 + 0.5, (i / side) as f32 + 0.5);
+        let right_of = |((ax, ay), (bx, by)): &&(Point, Point)| {
+            (*ay > y) != (*by > y) && x < (bx - ax) * (y - ay) / (by - ay) + ax
+        };
+        lines.iter().filter(right_of).count() % 2 == 1
+    };
+    let cover = |(i, d): (usize, f32)| {
+        let ink = if stroke > 0.0 {
+            (half + 0.5 - d.sqrt()).clamp(0.0, 1.0) * stroke.min(1.0)
+        } else if inside(i) {
+            (0.5 + d.sqrt()).min(1.0)
+        } else {
+            (0.5 - d.sqrt()).max(0.0)
+        };
+        (ink * 255.0) as u8
+    };
+    let data = best.into_iter().enumerate().map(cover).collect();
     Mask { side, data }
 }
 
@@ -312,6 +326,16 @@ mod tests {
             let ink = mask.data.iter().filter(|m| **m > 0).count();
             assert!(ink > 30 && ink < 250, "{icon:?}: {ink}");
         }
+    }
+
+    #[test]
+    fn without_a_stroke_a_shape_is_filled() {
+        let mask = draw(&Icon("M4 4H20V12H4Z"), 24.0, 0.0);
+        let at = |x: usize, y: usize| mask.data[y * mask.side + x];
+        assert_eq!((at(5, 5), at(12, 8), at(20, 12)), (255, 255, 255));
+        assert_eq!((at(4, 8), at(12, 4), at(21, 8), at(12, 13)), (0, 0, 0, 0));
+        let ink: u32 = mask.data.iter().map(|m| u32::from(*m)).sum();
+        assert_eq!(ink, 16 * 8 * 255);
     }
 
     #[test]
