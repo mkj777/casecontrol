@@ -10,7 +10,8 @@ if [ ! -f "$nsis/makensis.exe" ]; then
   curl --fail --silent --show-error --location --retry 3 --output target/nsis.zip \
     https://github.com/tauri-apps/binary-releases/releases/download/nsis-3.13/nsis-3.13.zip
   echo "ba63dffc4410ee89193e1cb5a41989991bd77c61068da17e3156d136b7b0b3d8  target/nsis.zip" | sha256sum --check --quiet
-  unzip -q target/nsis.zip -d target
+  # the tar of Windows, which reads zip files; the one of Git does not
+  "$SYSTEMROOT/System32/tar.exe" -xf target/nsis.zip -C target
   rm target/nsis.zip
 fi
 
