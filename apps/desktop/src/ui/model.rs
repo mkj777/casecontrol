@@ -26,7 +26,7 @@ impl Status {
         match &view.status {
             DeviceStatus::Faulted { .. } => Self::Faulted,
             DeviceStatus::Active => Self::Active,
-            DeviceStatus::Released if view.shows_colors => Self::Active,
+            DeviceStatus::Released if view.shows_colors || view.play.is_some() => Self::Active,
             DeviceStatus::Released => Self::Released,
         }
     }
@@ -196,7 +196,9 @@ pub fn can_save(desc: &DeviceDescription) -> bool {
 pub fn set_mode(view: &DeviceView) -> Option<&ModeState> {
     match &view.setting {
         Some(DeviceSetting::Mode { state })
-            if !view.shows_colors && Some(state.mode) != view.description.direct_mode =>
+            if !view.shows_colors
+                && view.play.is_none()
+                && Some(state.mode) != view.description.direct_mode =>
         {
             Some(state)
         }
@@ -358,6 +360,7 @@ mod tests {
             family: family::MSI_MYSTIC_LIGHT.into(),
             brightness: 100,
             takeover: None,
+            play: None,
         }
     }
 

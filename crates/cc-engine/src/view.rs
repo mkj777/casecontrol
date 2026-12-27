@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use cc_config::DeviceSetting;
-use cc_core::{DeviceDescription, DeviceError, DeviceId, ModeState, Rgb};
+use cc_core::{DeviceDescription, DeviceError, DeviceId, ModeState, Play, Rgb};
 
 /// Whether the engine is driving a device.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,7 +22,7 @@ pub enum DeviceStatus {
 }
 
 /// Everything the UI needs to show one device.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct DeviceView {
     /// Identity, layout and modes (reflects zone resizes). Shared, so a view is cheap to take.
     pub description: Arc<DeviceDescription>,
@@ -49,6 +49,8 @@ pub struct DeviceView {
     /// taken over (faulted, or neither a direct mode nor a mode that takes a colour and nothing else to use). It does
     /// not consider whether the app hides the device.
     pub takeover: Option<Takeover>,
+    /// The effect CaseControl calculates for it (ADR 0001 #52), if it shows one. `colors` are the still ones below it.
+    pub play: Option<Arc<Play>>,
 }
 
 /// What a takeover drives a device with (see [`DeviceView::takeover`]).

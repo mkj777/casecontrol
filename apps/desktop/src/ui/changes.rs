@@ -1,6 +1,6 @@
 //! What the user changes about the devices, on its way to them (ADR 0001 #50).
 //!
-//! Colours go to the engine at once. A hardware mode has to wait for the device, so it goes out in a job; while one is
+//! Colours and the effects CaseControl calculates go to the engine at once. A hardware mode has to wait for the device, so it goes out in a job; while one is
 //! under way only the newest change waits behind it. Until the device has it, the panel shows what was asked for
 //! ([`Line::wish`]), so that no older news from the device moves a control back.
 //!
@@ -8,7 +8,7 @@
 
 use std::collections::BTreeMap;
 
-use cc_core::{DeviceId, ModeState, Rgb};
+use cc_core::{DeviceId, Effect, ModeState, Rgb};
 use cc_engine::Snapshot;
 
 use super::App;
@@ -23,6 +23,7 @@ const UNDO: usize = 20;
 pub enum Wish {
     Colors(Vec<Rgb>),
     Mode(ModeState),
+    Effect(Effect),
 }
 
 /// What waits until every change is with the device.
@@ -91,6 +92,11 @@ impl App {
             Some(Wish::Colors(colors)) => {
                 line.wish = None;
                 let sent = commands::set_direct(&self.core.state, id, colors);
+                self.failed(id, sent);
+            }
+            Some(Wish::Effect(effect)) => {
+                line.wish = None;
+                let sent = commands::set_effect(&self.core.state, id, effect);
                 self.failed(id, sent);
             }
             Some(Wish::Mode(mode)) => {

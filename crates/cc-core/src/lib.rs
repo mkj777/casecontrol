@@ -8,6 +8,8 @@
 //! [`persist`]; the colour helpers for it ([`average_linear`], sRGB <-> linear) live in [`color`]. The "last good own
 //! lighting" seam the drivers share (ADR 0001 #38) is [`OwnLighting`].
 //!
+//! The effects CaseControl calculates itself (ADR 0001 #52) are in [`effect`]: pure functions of the time.
+//!
 //! What this crate deliberately does not do: no I/O, no device access, no threads, no platform-specific code and no
 //! `cfg(windows)`. Drivers (`cc-drivers`) implement the traits, transports live in `cc-hid` / `cc-nvapi`, and the
 //! engine (`cc-engine`) owns threading and scheduling. Byte-order packing of colors is the drivers' business.
@@ -16,6 +18,7 @@ pub mod backend;
 pub mod color;
 pub mod controller;
 pub mod device;
+pub mod effect;
 pub mod error;
 pub mod event;
 pub mod family;
@@ -30,6 +33,7 @@ pub use backend::{
 pub use color::{ParseRgbError, Rgb, average_linear, linear_to_srgb, srgb_to_linear};
 pub use controller::Controller;
 pub use device::{Bus, DeviceDescription, DeviceInfo, DeviceKind, Led, Zone, ZoneKind};
+pub use effect::{Effect, EffectKind, Play, Way};
 pub use error::{DeviceError, ModelError};
 pub use event::EngineEvent;
 pub use id::DeviceId;

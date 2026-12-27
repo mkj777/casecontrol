@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use cc_config::Profile;
-use cc_core::{DeviceId, ModeState, Rgb};
+use cc_core::{DeviceId, Effect, ModeState, Rgb};
 use cc_engine::{
     ApplyReport, DetectFailure, DeviceView, EngineHandle, LightingView, ReleaseReport, Snapshot,
     mask_hidden_zones,
@@ -27,7 +27,7 @@ use crate::profiles::{ProfileList, duplicate_name, last_after_rename, next_profi
 use crate::state::AppState;
 
 /// What the panel shows of the devices.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct DeviceList {
     /// Controlled devices, sorted by kind, then name.
     pub devices: Vec<DeviceView>,
@@ -118,6 +118,15 @@ pub fn set_direct(state: &AppState, id: &DeviceId, mut colors: Vec<Rgb>) -> Resu
         mask_hidden_zones(&describe(engine, id)?.description, &hidden, &mut colors);
     }
     engine.set_direct(id, colors).map_err(err_string)?;
+    state.profile_changed();
+    Ok(())
+}
+
+/// Shows an effect CaseControl calculates itself (ADR 0001 #52). Refused for a device that is left alone. Returns at once.
+pub fn set_effect(state: &AppState, id: &DeviceId, effect: Effect) -> Result<(), String> {
+    let engine = state.engine()?;
+    visible_device(state, id)?;
+    engine.set_effect(id, effect).map_err(err_string)?;
     state.profile_changed();
     Ok(())
 }

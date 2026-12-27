@@ -83,7 +83,9 @@ They open in the same panel, with an arrow back at the top left; Escape, Alt+Lef
 | The same for one device | first view, the device chosen |
 | All off and on, one device off and on | the switches in the list |
 | Single LEDs and zones, zones off, number of LEDs | `>` in the device's row |
-| Speed, direction, colours of an effect | below the disc while the effect runs |
+| Colours, palette, speed, width, direction of an effect | below the disc while the effect runs |
+| An effect over all devices as one, or on each alone | "Runs over", below the disc |
+| The effects built into a device | the effect menu with that device chosen, below "Built into the device" |
 | Profiles: switch, new, rename, duplicate, delete | tiles; the menu at the name of the active one; the digits 1 to 9; the icon's menu |
 | Release a device, save to it, leave it alone | right-click on its row; the menu in its view |
 | Release all devices | right-click on "Everything"; the icon's menu |
@@ -151,6 +153,15 @@ ring and, at its name, the menu.
   below stays where it is.
 - Keys: left and right turn the hue by 2 degrees, up and down change the saturation by 2 %, with Shift five times as much.
 
+### Effects
+
+- The menu has Solid and the effects of CaseControl (ADR #52), in the same order everywhere. With one device chosen, its
+  own ones follow below a heading. White lamps are not offered the effects that only change the colour.
+- Below the disc come its settings, one line each, the same names in the same order: Colours, Palette, Speed, the one
+  setting that is special to it, Direction, Runs over. Only what the effect has. The disc changes the chosen colour.
+- A new effect starts so that it is seen at once: with the colours the devices have, or with a palette that suits it.
+- The rows and the picture of the LEDs show the effect as it runs, about 30 pictures a second while the panel is open.
+
 ### Brightness bar
 
 As wide as the panel and 40 px high, because it is used most. The filled part is the value, which stands in it as a
@@ -161,7 +172,7 @@ it and says so.
 ### Rows of devices
 
 Icon, short name ("Keyboard"; the full one is in "Device info"), then what it shows: a band in the colours of its
-zones, or the name of the effect with its colours as dots. Then `>` for the single LEDs and the switch. The name of the
+zones, which moves with an effect of CaseControl, or the name of a built-in effect with its colours as dots. Then `>` for the single LEDs and the switch. The name of the
 product only comes in when two devices are of the same kind.
 
 ### Picture of the LEDs

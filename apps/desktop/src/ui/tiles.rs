@@ -125,6 +125,7 @@ enum Stands {
 fn of_device(setting: &DeviceSetting, facts: Option<&Facts>) -> Stands {
     match setting {
         DeviceSetting::Direct { colors } => Stands::Colors(some_of(colors.iter().copied())),
+        DeviceSetting::Effect { effect, .. } => Stands::Colors(some_of(effect.colors.iter().copied())),
         DeviceSetting::Mode { state } if !state.colors.is_empty() => {
             Stands::Colors(some_of(state.colors.iter().copied()))
         }
@@ -207,6 +208,7 @@ impl App {
                     Some(setting) => of_device(setting, Some(f)),
                     None => Stands::Colors(Vec::new()),
                 },
+                (Look::Plays(play), _) => Stands::Colors(some_of(play.effect().colors.iter().copied())),
                 (Look::Effect(state), None) => {
                     of_device(&DeviceSetting::Mode { state: state.clone() }, Some(f))
                 }

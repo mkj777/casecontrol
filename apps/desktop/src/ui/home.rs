@@ -3,10 +3,10 @@
 //! The controls always act on what is chosen in the list below them: everything, or one device. A device's switch
 //! turns its light off and on again; that is its brightness 0, so its colours stay.
 
-use std::ops::RangeInclusive;
 use std::rc::Rc;
+use std::time::Duration;
 
-use cc_core::{DeviceId, ModeState, Rgb, ZoneKind};
+use cc_core::{DeviceId, Effect, EffectKind, Rgb, ZoneKind};
 use cc_ui::geom::{Color, Rect};
 use cc_ui::icon::Icon;
 use cc_ui::icons;
@@ -14,13 +14,12 @@ use cc_ui::style::{Align, Justify, Style};
 use cc_ui::text::Wrap;
 use cc_ui::theme::{self, ICON_SM, MD, ROUND, SM};
 use cc_ui::ui::{Access, Draw, Id, Key, Place, Role, Ui};
-use cc_ui::widgets::{self as w, Button, Dimmer, Entry, IconButton, Slider, Tone};
+use cc_ui::widgets::{self as w, Button, Dimmer, Entry, IconButton, Tone};
 
 use super::changes::{Task, Wish};
 use super::color::{average, distinct, lamp, paint};
 use super::facts::{Facts, Look};
 use super::model::{self, Status, family_label, kind_icon};
-use super::modes::line;
 use super::parts::{DIMMED, back};
 use super::picker::{Picked, hex};
 use super::{App, Page};
@@ -35,15 +34,21 @@ pub const OUT: f32 = 8.0;
 const ROW: f32 = 35.0;
 /// Size of the band that shows a device's colours.
 const BAND: (f32, f32) = (96.0, 10.0);
+/// How long a moving picture stands: about 30 a second, and only while the panel is open.
+pub const PICTURE: Duration = Duration::from_millis(33);
 /// Below this height the whole view scrolls, not only the list of devices.
 const TIGHT: f32 = 560.0;
+/// The settings of an effect need this much more.
+const SETTINGS: f32 = 230.0;
 
 /// What the menu of effects offers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Offer {
     Solid,
-    /// An effect by its name: devices number them differently.
-    Effect(String),
+    /// An effect of CaseControl, the same on every device.
+    Effect(EffectKind),
+    /// One of the chosen device's own effects, by its name.
+    BuiltIn(String),
     /// Something that is shown but cannot be chosen.
     Shown(&'static str),
 }
@@ -52,68 +57,78 @@ impl Offer {
     fn label(&self) -> &str {
         match self {
             Self::Solid => "Solid",
-            Self::Effect(name) => name,
+            Self::Effect(kind) => kind.name(),
+            Self::BuiltIn(name) => name,
             Self::Shown(what) => what,
         }
     }
 }
 
-/// The effects for `on`, and the number of the one that is shown. For several devices: those that at least two of them
-/// have.
+/// The effects for `on`, and the number of the one that is shown: those of CaseControl, and for one device also its own.
 fn offers(on: &[&Facts]) -> (Vec<Offer>, usize) {
-    let effects = |f: &Facts| -> Vec<String> {
-        let all = model::effects(f.desc());
-        all.map(|m| m.name.clone()).collect()
-    };
-    let has = |f: &Facts, name: &str| effects(f).iter().any(|n| same_effect(n, name));
-    let least = on.len().min(2);
-    let mut names: Vec<String> = Vec::new();
-    for name in on.iter().flat_map(|f| effects(f)) {
-        let have = on.iter().filter(|f| has(f, &name)).count();
-        if have >= least && !names.iter().any(|n| same_effect(n, &name)) {
-            names.push(name);
-        }
+    let mut all = vec![Offer::Solid];
+    if on.iter().any(|f| f.can_play()) {
+        // nothing would be seen on white lamps of an effect that only changes the colour
+        let seen = |k: &EffectKind| {
+            !matches!(k, EffectKind::Cycle | EffectKind::Wave) || on.iter().any(|f| !f.only_fixed)
+        };
+        all.extend(EffectKind::ALL.into_iter().filter(seen).map(Offer::Effect));
     }
-    let shown = |f: &Facts| f.effect().map(|(mode, _)| mode.name.clone());
-    // an effect counts as shown if every device that has it shows it and the others are still
-    let everywhere = |name: &String| {
-        on.iter().all(|f| match shown(f) {
-            Some(now) => same_effect(&now, name),
-            None => !has(f, name),
-        })
-    };
+    if let [one] = on {
+        let own: Vec<_> = model::effects(one.desc())
+            .map(|m| Offer::BuiltIn(m.name.clone()))
+            .collect();
+        if !own.is_empty() && all.len() > 1 {
+            all.push(Offer::Shown("Built into the device"));
+        }
+        all.extend(own);
+    }
     let now = if on.iter().all(|f| f.look == Look::Own) {
         Offer::Shown("Own lighting")
-    } else if on.iter().all(|f| shown(f).is_none()) {
+    } else if on.iter().all(|f| f.look == Look::Solid) {
         Offer::Solid
-    } else if let Some(name) = on.iter().find_map(|f| shown(f)).filter(everywhere) {
-        Offer::Effect(name)
+    } else if let Some(effect) = played(on) {
+        Offer::Effect(effect.kind)
+    } else if let [one] = on
+        && let Some((mode, _)) = one.effect()
+    {
+        Offer::BuiltIn(mode.name.clone())
     } else {
         Offer::Shown("Mixed")
     };
-    let mut all: Vec<Offer> = [Offer::Solid]
-        .into_iter()
-        .chain(names.into_iter().map(Offer::Effect))
-        .collect();
-    let is_now = |o: &Offer| match (o, &now) {
-        (Offer::Effect(a), Offer::Effect(b)) => same_effect(a, b),
-        _ => *o == now,
-    };
-    let at = all.iter().position(is_now).unwrap_or_else(|| {
+    let at = all.iter().position(|o| *o == now).unwrap_or_else(|| {
         all.insert(0, now);
         0
     });
     (all, at)
 }
 
-/// Vendors write the same effect differently: "Color wave" and "Color Wave".
-fn same_effect(a: &str, b: &str) -> bool {
-    a.eq_ignore_ascii_case(b)
+/// The first few of `colors` that look different: an effect does not breathe through six shades of one gradient.
+fn apart(colors: &[Rgb]) -> Vec<Rgb> {
+    let far = |a: Rgb, b: Rgb| {
+        let channels = [(a.r, b.r), (a.g, b.g), (a.b, b.b)];
+        channels.iter().any(|(a, b)| a.abs_diff(*b) > 90)
+    };
+    let mut out: Vec<Rgb> = Vec::new();
+    for c in colors {
+        if out.len() < 4 && out.iter().all(|o| far(*o, *c)) {
+            out.push(*c);
+        }
+    }
+    out
+}
+
+/// The effect of CaseControl that all of `on` show that can. Its settings are those of the first one.
+fn played<'f>(on: &[&'f Facts]) -> Option<&'f Effect> {
+    let mut can = on.iter().filter(|f| f.can_play()).map(|f| f.plays());
+    let first = can.next()??;
+    can.all(|e| e.is_some_and(|e| e.kind == first.kind))
+        .then_some(first)
 }
 
 /// The colours of a device's zones for its band, dimmed as the light is: a key grid by its columns.
-fn bands(f: &Facts, level: f32) -> Vec<(f32, Rc<[Color]>)> {
-    let (desc, colors) = (f.desc(), f.seen.as_deref().unwrap_or_default());
+fn bands(f: &Facts, colors: &[Rgb], level: f32) -> Vec<(f32, Rc<[Color]>)> {
+    let desc = f.desc();
     let of = |i: usize| colors.get(i).copied().unwrap_or(Rgb::BLACK);
     let zones = desc.zones.iter().enumerate();
     zones
@@ -157,7 +172,8 @@ impl App {
         let folded = |f: &Facts| f.status == Status::Hidden && !self.stay.contains(f.id());
         let (left, all): (Vec<_>, Vec<_>) = self.all_facts().into_iter().partition(folded);
         let width = ui.size().0 - 2.0 * SIDE;
-        let tight = ui.most() < TIGHT;
+        let plays = all.iter().any(|f| f.plays().is_some());
+        let tight = ui.most() < TIGHT + if plays { SETTINGS } else { 0.0 };
         let page = ui.id(("home", self.visits));
         let outer = if tight {
             Style::col().fill().scroll()
@@ -213,64 +229,20 @@ impl App {
                 self.recolor(chosen, on, picked);
             }
         }
-        if let Some(f) = chosen {
-            if let Some((mode, state)) = f.effect()
-                && let Some((next, done)) = self.effect.show(ui, mode, state, f.locked())
-            {
-                self.remember(done);
-                self.ask(f.id(), Wish::Mode(next));
-            }
-        } else {
-            self.common_speed(ui, on, locked);
+        if let Some(f) = chosen
+            && let Some((mode, state)) = f.effect()
+            && let Some((next, done)) = self.effect.show(ui, mode, state, f.locked())
+        {
+            self.remember(done);
+            self.ask(f.id(), Wish::Mode(next));
+        }
+        if let Some(effect) = played(on)
+            && let Some((next, done)) = self.effect.show_ours(ui, effect, !only_white, locked)
+        {
+            self.remember(done);
+            self.play(on, &next);
         }
         self.brightness_bar(ui, width, chosen, on);
-    }
-
-    /// The speed of the effect that everything shows. The devices count it differently, so it is a share of what each
-    /// of them has.
-    fn common_speed(&mut self, ui: &mut Ui, on: &[&Facts], disabled: bool) {
-        let (offers, now) = offers(on);
-        if on.is_empty() || !matches!(offers[now], Offer::Effect(_)) {
-            return;
-        }
-        let speeds: Vec<_> = (on.iter())
-            .filter_map(|f| {
-                let (mode, state) = f.effect()?;
-                Some((f.id(), state, model::speed_range(mode)?))
-            })
-            .collect();
-        // the one that counts finest says best where the thumb stands
-        let finest = speeds.iter().max_by_key(|(_, _, r)| r.end() - r.start());
-        let Some((_, state, range)) = finest else {
-            return;
-        };
-        let span = |r: &RangeInclusive<u32>| (r.end() - r.start()) as f32;
-        let at = state
-            .speed
-            .unwrap_or(*range.start())
-            .saturating_sub(*range.start());
-        let slide = line(ui, "Speed", |ui| {
-            Slider {
-                name: "Speed",
-                value: (at as f32 / span(range) * 100.0).round(),
-                min: 0.0,
-                max: 100.0,
-                step: 1.0,
-                disabled,
-            }
-            .show(ui, Style::row().grow())
-        });
-        if let Some(slide) = slide {
-            self.remember(slide.done);
-            for (id, state, range) in &speeds {
-                let speed = range.start() + (slide.value / 100.0 * span(range)).round() as u32;
-                let next = ModeState {
-                    speed: Some(speed),
-                    ..(*state).clone()
-                };
-                self.ask(id, Wish::Mode(next));
-            }
-        }
     }
 
     /// What is chosen, its effect, and its colour as text; with the arrow back in the view of a device.
@@ -315,6 +287,10 @@ impl App {
     /// The colours the disc shows: those of the chosen device (of an effect with several the one that is being
     /// changed), or of everything whose light is on.
     fn colors_of(&self, chosen: Option<&Facts>, on: &[&Facts]) -> Vec<Rgb> {
+        if let Some(effect) = played(on) {
+            let i = self.effect.color.min(effect.colors.len().saturating_sub(1));
+            return effect.colors.get(i).copied().into_iter().collect();
+        }
         if let Some(f) = chosen {
             return match f.effect() {
                 Some((mode, _)) if !model::takes_colors(mode) => Vec::new(),
@@ -339,7 +315,18 @@ impl App {
                 None => self.switch_all(false, on),
             };
         }
-        // one colour of an effect with several
+        // the chosen colour of the effect
+        if let Some(effect) = played(on) {
+            let mut effect = effect.clone();
+            let i = self.effect.color.min(effect.colors.len().saturating_sub(1));
+            match effect.colors.get_mut(i) {
+                Some(color) => *color = picked.color,
+                None => effect.colors = vec![picked.color],
+            }
+            self.remember(picked.done);
+            self.light_up(chosen);
+            return self.play(on, &effect);
+        }
         if let Some(f) = chosen
             && let Some((mode, state)) = f.effect()
             && model::takes_colors(mode)
@@ -366,18 +353,35 @@ impl App {
         self.remember(true);
         self.light_up(chosen);
         self.effect.color = 0;
+        if let Offer::Effect(kind) = offer {
+            let colorful = on.iter().filter(|f| !f.only_fixed);
+            let shown: Vec<Rgb> = colorful.flat_map(|f| f.shown()).collect();
+            let before = on.iter().find_map(|f| f.plays());
+            let mut effect = kind.start(&apart(&shown));
+            // one device alone does not wait for the others
+            effect.across = before.map_or(chosen.is_none(), |e| e.across);
+            effect.way = before.map_or(effect.way, |e| e.way);
+            return self.play(on, &effect);
+        }
         for f in on {
             let wish = match offer {
-                Offer::Shown(_) => None,
+                Offer::Shown(_) | Offer::Effect(_) => None,
                 Offer::Solid if f.look == Look::Solid => None,
                 Offer::Solid => f.stilled(),
-                Offer::Effect(name) => model::effects(f.desc())
-                    .find(|m| same_effect(&m.name, name))
+                Offer::BuiltIn(name) => model::effects(f.desc())
+                    .find(|m| m.name == *name)
                     .map(|m| Wish::Mode(model::state_for(&f.view, m))),
             };
             if let Some(wish) = wish {
                 self.ask(f.id(), wish);
             }
+        }
+    }
+
+    /// Shows an effect of CaseControl on the devices that can.
+    fn play(&mut self, on: &[&Facts], effect: &Effect) {
+        for f in on.iter().filter(|f| f.can_play()) {
+            self.ask(f.id(), Wish::Effect(effect.clone()));
         }
     }
 
@@ -896,7 +900,11 @@ fn shown(ui: &mut Ui, f: &Facts, level: f32) {
             (own.unwrap_or_else(|| "Own lighting".to_owned()), Vec::new())
         }
         None => {
-            let bands = bands(f, level);
+            let live = f.live(ui.now()).unwrap_or_default();
+            if f.plays().is_some() && level > 0.0 {
+                ui.wake_at(ui.now() + PICTURE);
+            }
+            let bands = bands(f, &live, level);
             let gaps = 2.0 * bands.len().saturating_sub(1) as f32;
             let shares: f32 = bands.iter().map(|b| b.0).sum();
             let mut x = 0.0;
@@ -1118,28 +1126,87 @@ mod tests {
         assert!(s.has(&gpu.brightness.to_string()));
     }
 
+    fn effect(s: &Stage<App>, kind: DeviceKind) -> Option<Effect> {
+        device(s, kind).play.map(|p| p.effect().clone())
+    }
+
     #[test]
-    fn an_effect_of_several_devices_has_one_speed() {
+    fn an_effect_is_the_same_on_everything() {
         let mut s = stage();
-        s.click("Effect").click("Breathing");
-        let speed = |s: &Stage<App>, kind| {
-            let view = device(s, kind);
-            let state = model::set_mode(&view).expect("an effect");
-            let name = &view.description.mode(state.mode).expect("its mode").name;
-            (name.clone(), state.speed)
-        };
-        assert!(s.has("Speed"));
-        s.click("Speed").key(Key::End);
-        for kind in [DeviceKind::Motherboard, DeviceKind::Mouse] {
-            assert_eq!(speed(&s, kind), ("Breathing".to_owned(), Some(4)));
+        let kinds = [
+            DeviceKind::Motherboard,
+            DeviceKind::Keyboard,
+            DeviceKind::Mouse,
+            DeviceKind::Speaker,
+            DeviceKind::Gpu,
+        ];
+        let before = device(&s, DeviceKind::Keyboard).colors;
+        s.click("Red").click("Effect").click("Breathing");
+        for kind in kinds {
+            let effect = effect(&s, kind).unwrap_or_else(|| panic!("{kind:?} has it"));
+            assert_eq!((effect.kind, effect.colors), (EffectKind::Breathing, vec![RED]));
         }
-        assert!(
-            model::set_mode(&device(&s, DeviceKind::Keyboard)).is_none(),
-            "it has no such effect"
+        assert!(!s.has("Direction") && !s.has("Runs over"));
+        s.click("Speed")
+            .key(Key::End)
+            .click("Depth")
+            .key(Key::Home)
+            .click("Green");
+        for kind in kinds {
+            let effect = effect(&s, kind).expect("still");
+            assert_eq!((effect.speed, effect.size), (100, 0), "{kind:?}");
+            assert_eq!(effect.colors, [Rgb::new(0, 0xFF, 0)]);
+        }
+        // the panel asks for the next picture by itself, and only then
+        assert!(s.ui.next_wake().is_some());
+
+        s.click("Effect").click("Wave");
+        s.click("Palette")
+            .click("Sunset")
+            .click("Out")
+            .click("Each device");
+        let wave = effect(&s, DeviceKind::Mouse).expect("a wave");
+        assert_eq!(
+            (wave.palette(), wave.way, wave.across),
+            (Some("Sunset"), cc_core::Way::Out, false)
         );
+        // the disc changes the chosen colour of it
+        s.click("Colour 2").click("Red");
+        let wave = effect(&s, DeviceKind::Mouse).expect("a wave");
+        assert_eq!(
+            (wave.colors.len(), wave.colors[1], wave.palette()),
+            (4, RED, None)
+        );
+
         // still again, in the colours from before
         s.click("Effect").click("Solid");
         assert!(!s.has("Speed"));
-        assert!(model::set_mode(&device(&s, DeviceKind::Motherboard)).is_none());
+        for _ in 0..12 {
+            if s.has("Undo") {
+                s.click("Undo");
+            }
+        }
+        assert_eq!(device(&s, DeviceKind::Keyboard).colors, before);
+        assert!(kinds.iter().all(|k| effect(&s, *k).is_none()));
+    }
+
+    #[test]
+    fn one_device_has_its_own_effects_too() {
+        let mut s = stage();
+        s.click("Mainboard").click("Effect");
+        assert!(s.has("Built into the device"));
+        s.key(Key::Escape).click("Effect").click("Comet");
+        assert!(effect(&s, DeviceKind::Motherboard).is_some_and(|e| !e.across));
+        assert!(effect(&s, DeviceKind::Keyboard).is_none());
+        s.click("Everything");
+        assert!(s.has("Mixed"));
+        // one colour for all: the comet takes it, the rest is still
+        s.click("Red");
+        assert_eq!(device(&s, DeviceKind::Keyboard).colors, vec![RED; 67]);
+        // white lamps show no colours
+        s.click("Graphics card").click("Effect");
+        assert!(s.has("Fire") && !s.has("Wave") && !s.has("Colour cycle"));
+        s.click("Fire");
+        assert!(s.has("Flicker") && !s.has("Palette"));
     }
 }

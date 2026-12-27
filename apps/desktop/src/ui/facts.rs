@@ -2,8 +2,12 @@
 //! another colour. What was asked for counts before what the device has (see [`super::changes`]).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+use std::time::Instant;
 
-use cc_core::{DeviceDescription, DeviceId, DeviceKind, Mode, ModeCaps, ModeState, Rgb, ZoneKind};
+use cc_core::{
+    DeviceDescription, DeviceId, DeviceKind, Effect, Mode, ModeCaps, ModeState, Play, Rgb, ZoneKind,
+};
 use cc_engine::DeviceView;
 
 use super::App;
@@ -13,11 +17,13 @@ use super::model::{self, Status};
 use super::select::Selection;
 
 /// What a device shows.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Look {
     /// Still colours.
     Solid,
-    /// One of its effects.
+    /// An effect CaseControl calculates (ADR 0001 #52).
+    Plays(Arc<Play>),
+    /// One of its built-in effects.
     Effect(ModeState),
     /// Its own light: CaseControl let go of it.
     Own,
@@ -72,7 +78,28 @@ impl Facts {
         matches!(self.status, Status::Hidden | Status::Faulted)
     }
 
-    /// The effect it shows.
+    /// The effect of CaseControl it shows.
+    pub fn plays(&self) -> Option<&Effect> {
+        match &self.look {
+            Look::Plays(play) => Some(play.effect()),
+            _ => None,
+        }
+    }
+
+    /// Whether it can show the effects of CaseControl.
+    pub fn can_play(&self) -> bool {
+        self.desc().direct_mode.is_some()
+    }
+
+    /// The colours of its LEDs at `now`, as far as they are known: those of an effect of CaseControl move.
+    pub fn live(&self, now: Instant) -> Option<Vec<Rgb>> {
+        match &self.look {
+            Look::Plays(play) => Some(play.colors(now, 1.0)),
+            _ => self.seen.clone(),
+        }
+    }
+
+    /// The built-in effect it shows.
     pub fn effect(&self) -> Option<(&Mode, &ModeState)> {
         let Look::Effect(state) = &self.look else {
             return None;
@@ -105,6 +132,7 @@ impl Facts {
     pub fn shown(&self) -> Vec<Rgb> {
         match (&self.look, &self.seen) {
             (Look::Own, _) => Vec::new(),
+            (Look::Plays(play), _) => distinct(play.effect().colors.iter().copied()),
             (_, Some(seen)) => distinct(self.scope().iter().filter_map(|i| seen.get(*i).copied())),
             (Look::Effect(state), _) => distinct(state.colors.iter().copied()),
             _ => Vec::new(),
@@ -118,7 +146,7 @@ impl Facts {
         let zone = (lit.clone().count() > 1).then_some(Grain::Zone);
         let lamps = lit.map(|(_, z)| &z.kind).all(|k| matches!(k, ZoneKind::Single));
         match self.effect() {
-            _ if self.locked() => None,
+            _ if self.locked() || self.plays().is_some() => None,
             Some((mode, _)) => zone.filter(|_| model::per_led(mode)),
             None if self.desc().direct_mode.is_some() && !lamps => Some(Grain::Led),
             None if self.desc().direct_mode.is_some() => zone,
@@ -139,6 +167,14 @@ impl Facts {
             state.colors.resize(state.colors.len().max(1), color);
             state.colors.fill(color);
             return Some(Wish::Mode(state));
+        }
+        if let Some(effect) = self.plays()
+            && effect.colors.len() == 1
+        {
+            return Some(Wish::Effect(Effect {
+                colors: vec![color],
+                ..effect.clone()
+            }));
         }
         self.with(self.painted(color))
     }
@@ -161,6 +197,11 @@ impl Facts {
             && !self.colors.contains(first)
         {
             return self.still(self.painted(*first));
+        }
+        if let Some([only]) = self.plays().map(|e| e.colors.as_slice())
+            && !self.colors.contains(only)
+        {
+            return self.still(self.painted(*only));
         }
         // a device that was never set does not look off
         if self.colors.iter().all(|c| *c == Rgb::BLACK) {
@@ -290,7 +331,7 @@ impl App {
         let own = wish.is_none() && matches!(status, Status::Released | Status::Hidden);
         let state = match wish {
             Some(Wish::Mode(state)) => Some(state),
-            Some(Wish::Colors(_)) => None,
+            Some(Wish::Colors(_) | Wish::Effect(_)) => None,
             None => model::set_mode(view),
         };
         let mode = state.and_then(|s| Some((desc.mode(s.mode)?, s)));
@@ -302,15 +343,16 @@ impl App {
             }
             _ => view.colors.clone(),
         };
-        let look = match mode {
+        let look = match (mode, &view.play) {
             _ if own => Look::Own,
-            Some((m, s)) if !model::is_still(m) => Look::Effect(s.clone()),
+            (Some((m, s)), _) if !model::is_still(m) => Look::Effect(s.clone()),
+            (None, Some(play)) if wish.is_none() => Look::Plays(Arc::clone(play)),
             _ => Look::Solid,
         };
         let seen = match (&look, mode) {
             (Look::Own, _) => model::shown_colors(view).map(<[Rgb]>::to_vec),
             (_, Some((m, _))) if model::per_led(m) => Some(model::by_zone(desc, &colors)),
-            (Look::Effect(_), _) => None,
+            (Look::Effect(_) | Look::Plays(_), _) => None,
             _ => Some(colors.clone()),
         };
         let mut lit = desc.zones.iter().filter(|z| z.len > 0).peekable();

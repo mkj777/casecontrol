@@ -9,8 +9,9 @@ use std::time::{Duration, Instant};
 use cc_config::{DeviceSetting, HardwareState};
 use cc_core::{
     Backend, Bus, ColorMode, Controller, DetectContext, Detected, DeviceDescription, DeviceError, DeviceId,
-    DeviceInfo, DeviceKind, EngineEvent, HotplugAction, HotplugEvent, HotplugHandle, HotplugSender, Led,
-    Mode, ModeCaps, ModeState, PersistCaps, PersistLook, PersistOutcome, Rgb, Zone, ZoneKind,
+    DeviceInfo, DeviceKind, EffectKind, EngineEvent, HotplugAction, HotplugEvent, HotplugHandle,
+    HotplugSender, Led, Mode, ModeCaps, ModeState, PersistCaps, PersistLook, PersistOutcome, Rgb, Zone,
+    ZoneKind,
 };
 use parking_lot::Mutex;
 
@@ -37,6 +38,8 @@ struct Behavior {
     fail_direct: bool,
     /// `Disconnected` on `set_direct`.
     fatal_direct: bool,
+    /// How long `set_direct` blocks.
+    direct_delay: Duration,
     /// How long `set_mode` blocks.
     mode_delay: Duration,
     /// Set by `set_mode` before it blocks.
@@ -92,6 +95,7 @@ impl Controller for FakeCtrl {
         let hex: Vec<String> = colors.iter().map(Rgb::to_string).collect();
         self.log(format!("direct {}", hex.join(",")));
         let b = self.behavior.lock().clone();
+        std::thread::sleep(b.direct_delay);
         if b.fatal_direct {
             return Err(DeviceError::Disconnected);
         }
@@ -3837,4 +3841,158 @@ fn persist_all_drops_pending_restores() {
         Some(&[9u8][..]),
         "the backup stays"
     );
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Effects of ours (ADR 0001 #52)
+
+fn two(log: &Log) -> FakeBackend {
+    let specs = vec![
+        spec(id(1), "A", DeviceKind::Light),
+        spec(id(2), "B", DeviceKind::Light),
+    ];
+    FakeBackend::new("f", specs, log)
+}
+
+fn play(e: &EngineHandle, n: u16) -> Option<Arc<cc_core::Play>> {
+    let all = e.devices();
+    let one = all.into_iter().find(|d| d.description.info.id == id(n));
+    one.expect("the device").play
+}
+
+#[test]
+fn an_effect_moves_by_itself_until_something_else_is_set() {
+    let log = Log::default();
+    let e = engine(60, vec![Box::new(two(&log))]);
+    e.set_direct(&id(1), vec![GREEN; 7]).unwrap();
+    let effect = EffectKind::Wave.start(&[]);
+    e.set_effect(&id(1), effect.clone()).unwrap();
+    assert!(wait_until(SECOND, || frames(&log, 1).len() > 8), "it goes on");
+    let all = frames(&log, 1);
+    assert!(all.windows(2).all(|f| f[0] != f[1]), "nothing is sent twice");
+    let setting = DeviceSetting::Effect {
+        colors: vec![GREEN; 7],
+        effect,
+    };
+    assert_eq!(
+        e.current_settings()[&id(1)],
+        setting,
+        "the still colours stay below it"
+    );
+
+    e.set_direct(&id(1), vec![RED; 7]).unwrap();
+    assert!(wait_until(SECOND, || frames(&log, 1).last() == Some(&hex(&[RED; 7]))));
+    let n = frames(&log, 1).len();
+    std::thread::sleep(SECOND / 10);
+    assert_eq!(frames(&log, 1).len(), n, "and then nothing moves");
+    assert!(play(&e, 1).is_none());
+
+    // a mode, a release and brightness 0 end it as well
+    let quiet = |what: &str| {
+        std::thread::sleep(SECOND / 20);
+        let n = frames(&log, 1).len();
+        std::thread::sleep(SECOND / 10);
+        assert_eq!(frames(&log, 1).len(), n, "{what}");
+    };
+    e.apply(&BTreeMap::from([(id(1), setting.clone())]));
+    e.set_mode(&id(1), static_red()).unwrap();
+    quiet("a mode");
+    e.apply(&BTreeMap::from([(id(1), setting.clone())]));
+    e.set_device_brightness(&id(1), 0).unwrap();
+    quiet("brightness 0");
+    assert_eq!(frames(&log, 1).last(), Some(&hex(&[Rgb::BLACK; 7])));
+    let n = frames(&log, 1).len();
+    e.set_device_brightness(&id(1), 100).unwrap();
+    assert!(wait_until(SECOND, || frames(&log, 1).len() > n + 3), "it is back");
+    e.release(&id(1)).unwrap();
+    quiet("a release");
+    assert_eq!(e.current_settings()[&id(1)], setting, "remembered");
+}
+
+#[test]
+fn devices_with_the_same_effect_share_its_way_and_its_time() {
+    let log = Log::default();
+    let e = engine(60, vec![Box::new(two(&log))]);
+    let mut effect = EffectKind::Wave.start(&[]);
+    let both = |effect: &cc_core::Effect| {
+        for n in [1, 2] {
+            e.set_effect(&id(n), effect.clone()).unwrap();
+        }
+    };
+    let at = Instant::now() + SECOND;
+    let shown = |n| play(&e, n).expect("an effect").colors(at, 1.0);
+    both(&effect);
+    assert_ne!(shown(1), shown(2), "one after the other");
+    let first = shown(1);
+    // a device that is off is no gap in the way
+    e.set_device_brightness(&id(2), 0).unwrap();
+    assert_ne!(shown(1), first, "all of the way is its own now");
+    e.set_device_brightness(&id(2), 100).unwrap();
+    assert_eq!(shown(1), first);
+    // nor is one that shows something else, or that is gone
+    e.set_direct(&id(2), vec![RED; 7]).unwrap();
+    assert_ne!(shown(1), first);
+
+    effect.across = false;
+    both(&effect);
+    assert_eq!(shown(1), shown(2), "each the same at the same time");
+    effect.speed = 90;
+    both(&effect);
+    assert_eq!(shown(1), shown(2), "also after a change");
+}
+
+#[test]
+fn an_effect_leaves_still_colours_when_the_computer_goes_down() {
+    let log = Log::default();
+    let b = FakeBackend::new("f", vec![saving(1)], &log);
+    let (_files, state) = durable_state("effect");
+    let config = EngineConfig {
+        hardware_state: state,
+        ..cfg(60)
+    };
+    let e = start_with(config, vec![Box::new(b)], None, fast_timing()).unwrap();
+    let effect = EffectKind::Comet.start(&[RED]);
+    e.set_effect(&id(1), effect).unwrap();
+    assert!(wait_until(SECOND, || frames(&log, 1).len() > 3));
+    // its memory gets the colours, not the moment
+    let report = e.persist_all(SECOND);
+    assert_eq!(report.result(&id(1)), Some(&PersistResult::Written));
+    assert_eq!(
+        e.persist_all(SECOND).result(&id(1)),
+        Some(&PersistResult::Unchanged)
+    );
+    e.shutdown_with(ShutdownMode::Keep, SECOND);
+    assert_eq!(frames(&log, 1).last(), Some(&hex(&[RED; 7])));
+}
+
+#[test]
+fn an_effect_leaves_dark_zones_dark_and_survives_a_resize() {
+    let log = Log::default();
+    let e = engine(60, vec![Box::new(two(&log))]);
+    e.set_effect(&id(1), EffectKind::Cycle.start(&[])).unwrap();
+    e.set_dark_zones(BTreeMap::from([(id(1), BTreeSet::from(["Strip".to_owned()]))]));
+    assert!(wait_until(SECOND, || {
+        let all = frames(&log, 1);
+        all.last()
+            .is_some_and(|f| f.ends_with("#000000,#000000,#000000") && !f.starts_with("#000000"))
+    }));
+    e.resize_zone(&id(1), 1, 5).unwrap();
+    assert!(wait_until(SECOND, || {
+        frames(&log, 1).last().is_some_and(|f| f.split(',').count() == 9)
+    }));
+    let n = frames(&log, 1).len();
+    assert!(wait_until(SECOND, || frames(&log, 1).len() > n + 3), "it goes on");
+}
+
+#[test]
+fn a_slow_device_is_not_kept_busy() {
+    let log = Log::default();
+    let s = spec(id(1), "A", DeviceKind::Light);
+    s.behavior.lock().direct_delay = Duration::from_millis(30);
+    let b = FakeBackend::new("f", vec![s], &log);
+    let e = engine(60, vec![Box::new(b)]);
+    e.set_effect(&id(1), EffectKind::Wave.start(&[])).unwrap();
+    std::thread::sleep(Duration::from_millis(1500));
+    let n = frames(&log, 1).len();
+    assert!((4..=22).contains(&n), "{n} pictures in 1.5 s instead of 90");
 }

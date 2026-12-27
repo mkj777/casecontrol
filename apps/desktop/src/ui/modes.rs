@@ -1,10 +1,12 @@
-//! The settings of an effect, as far as it has them (ADR 0001 #25, #50): its colours, speed and direction. Its colour
-//! is picked on the disc above; an effect with several colours shows them here, and the disc changes the chosen one.
+//! The settings of an effect, as far as it has them (ADR 0001 #25, #50, #52): its colours, speed and direction. Its
+//! colour is picked on the disc above; an effect with several colours shows them here, and the disc changes the chosen
+//! one. An effect of CaseControl has the same settings on every device, a built-in one those of its device.
 //!
 //! The brightness bar dims an effect like everything else. An effect that was given a lower brightness of its own shows
 //! that here as well, so that it can be turned up again.
 
-use cc_core::{Mode, ModeCaps, ModeState, Rgb};
+use cc_core::effect::{MAX_COLORS, PALETTES};
+use cc_core::{Effect, Mode, ModeCaps, ModeState, Rgb, Way};
 use cc_ui::icons;
 use cc_ui::style::{Align, Style};
 use cc_ui::theme::{self, MD};
@@ -24,7 +26,85 @@ pub struct EffectEditor {
     pub color: usize,
 }
 
+/// What the ways are called.
+const WAYS: [(Way, &str); 4] = [
+    (Way::Right, "Right"),
+    (Way::Left, "Left"),
+    (Way::Out, "Out"),
+    (Way::In, "In"),
+];
+
 impl EffectEditor {
+    /// Adds the settings of an effect of CaseControl; those of its colours only if it is seen in `color`. Returns the new
+    /// one once something changes, and whether that is the end of the change.
+    pub fn show_ours(
+        &mut self,
+        ui: &mut Ui,
+        effect: &Effect,
+        color: bool,
+        disabled: bool,
+    ) -> Option<(Effect, bool)> {
+        let kind = effect.kind;
+        let mut next = effect.clone();
+        let mut done = true;
+        ui.boxed(Style::col().gap(6.0), |ui| {
+            if color {
+                line(ui, "Colours", |ui| {
+                    self.colors(ui, &mut next.colors, (1, MAX_COLORS), disabled);
+                });
+                let mut names: Vec<_> = PALETTES.iter().map(|(name, _)| (*name, false)).collect();
+                let now = PALETTES.iter().position(|(_, colors)| *colors == effect.colors);
+                if now.is_none() {
+                    names.push(("Own colours", true));
+                }
+                let now = now.unwrap_or(names.len() - 1);
+                let to = line(ui, "Palette", |ui| {
+                    w::select(ui, "Palette", &names, now, Align::Start, disabled)
+                });
+                if let Some((_, colors)) = to.and_then(|i| PALETTES.get(i)) {
+                    next.colors = colors.to_vec();
+                    self.color = 0;
+                }
+            }
+            for (name, now) in [
+                (Some("Speed"), &mut next.speed),
+                (kind.size_name(), &mut next.size),
+            ] {
+                let Some(name) = name else {
+                    continue;
+                };
+                let slide = line(ui, name, |ui| {
+                    Slider {
+                        name,
+                        value: f32::from(*now),
+                        min: 0.0,
+                        max: 100.0,
+                        step: 1.0,
+                        disabled,
+                    }
+                    .show(ui, Style::row().grow())
+                });
+                if let Some(slide) = slide {
+                    (*now, done) = (slide.value as u8, slide.done);
+                }
+            }
+            if kind.has_way() {
+                let now = WAYS.iter().position(|(way, _)| *way == effect.way).unwrap_or(0);
+                if let Some(to) = choice(ui, "Direction", &WAYS.map(|w| w.1), now, disabled) {
+                    next.way = WAYS[to].0;
+                }
+            }
+            if kind.has_place() {
+                let options = ["All devices", "Each device"];
+                let now = usize::from(!effect.across);
+                if let Some(to) = choice(ui, "Runs over", &options, now, disabled) {
+                    next.across = to == 0;
+                }
+            }
+        });
+        (next != *effect || !done).then_some((next, done))
+    }
+
     /// Adds the settings of `mode`. Returns a new state once something changes, and whether that is the end of the
     /// change.
     pub fn show(
@@ -82,16 +162,14 @@ impl EffectEditor {
                 let labels: Vec<&str> = ways.iter().map(|d| direction_label(*d)).collect();
                 let now = state.direction.and_then(|d| ways.iter().position(|o| *o == d));
                 let now = now.unwrap_or(0);
-                let to = line(ui, "Direction", |ui| {
-                    if labels.len() == 2 {
-                        ui.boxed(Style::col().grow().min_w(0.0), |ui| {
-                            w::segmented(ui, "Direction", &labels, now, disabled)
-                        })
-                    } else {
-                        let options: Vec<_> = labels.iter().map(|l| (*l, false)).collect();
+                let to = if labels.len() == 2 {
+                    choice(ui, "Direction", &labels, now, disabled)
+                } else {
+                    let options: Vec<_> = labels.iter().map(|l| (*l, false)).collect();
+                    line(ui, "Direction", |ui| {
                         w::select(ui, "Direction", &options, now, Align::Start, disabled)
-                    }
-                });
+                    })
+                };
                 if let Some(d) = to.and_then(|i| ways.get(i)) {
                     next.direction = Some(*d);
                 }
@@ -122,6 +200,15 @@ impl EffectEditor {
             self.color = colors.len() - 1;
         }
     }
+}
+
+/// A name with a few options to its right.
+fn choice(ui: &mut Ui, name: &str, options: &[&str], now: usize, disabled: bool) -> Option<usize> {
+    line(ui, name, |ui| {
+        ui.boxed(Style::col().grow().min_w(0.0), |ui| {
+            w::segmented(ui, name, options, now, disabled)
+        })
+    })
 }
 
 /// A name with a control to its right.

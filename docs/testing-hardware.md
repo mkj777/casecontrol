@@ -24,6 +24,10 @@ Families: `msi_mystic_light` (pass JRAINBOW1/2 LED counts as arguments if they d
 - [ ] The list has all five devices in their colours; colour, effect and brightness for "Everything" reach all of them.
 - [ ] One device alone, and its single LEDs (click, drag, Ctrl-click): colours reach the hardware live.
 - [ ] A device's switch turns its light off and on again with the same colours; so does the one of "Everything".
+- [ ] Breathing for "Everything": all devices breathe together, also after an hour, and a wave runs over them in the order
+      of the list. "Each device" gives each the whole wave. A device added while it runs joins in.
+- [ ] While an effect runs: the mouse and the keyboard react as fast as ever, games do not stutter, FanControl goes on.
+- [ ] After signing out with "Save colours to the devices" the devices show the still colours of the effect.
 - [ ] Hardware mode per device (e.g. Mystic Light Rainbow wave, G560 breathing) with speed/brightness.
 - [ ] Resize JRAINBOW1/2, restart: size persists.
 - [ ] Release until the next change: firmware lighting returns; changing a colour afterwards takes control again.

@@ -240,6 +240,27 @@ fn profiles_and_effects() {
 }
 
 #[test]
+fn effects_of_casecontrol() {
+    let mut t = Tour::new(app());
+    for kind in cc_core::EffectKind::ALL {
+        t.click("Effect").click(kind.name());
+        t.away().picture(&format!("effect-{}", kind.name())).has("Speed");
+    }
+    t.click("Effect")
+        .click("Wave")
+        .click("Palette")
+        .picture("palettes");
+    t.click("Sunset").away().picture("effect-sunset").has("Runs over");
+    t.picture_in("effect-tight", 620.0);
+    t.click("Single LEDs of Keyboard").away().picture("leds-wave");
+    t.lacks("Click or drag to pick single LEDs").click("Back");
+    t.click("Mainboard").click("Effect").picture("effects-board");
+    t.has("Built into the device")
+        .picture_in("effects-board-tight", 620.0)
+        .escape();
+}
+
+#[test]
 fn programs_that_interfere() {
     let mut app = app();
     for entry in ["signalrgb", "openrgb"] {

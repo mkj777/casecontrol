@@ -7,6 +7,8 @@
 //!
 //! - Colour edits ([`EngineHandle::set_direct`], [`EngineHandle::set_zone`]) update the engine's per-device colour
 //!   buffer and are coalesced: each device thread sends at most one frame per frame interval, always the newest.
+//! - Effects (ADR 0001 #52, [`EngineHandle::set_effect`]): the device threads calculate the pictures of `cc_core::effect`
+//!   themselves, all by the same clock. While no effect runs there is no timer.
 //! - Mode changes, zone resizes, saving and releasing are acknowledged: the call waits for the device thread (3 s).
 //! - Error policy: write errors back off exponentially (50 ms doubling to 5 s); ten consecutive failures or one fatal
 //!   error mark the device `Faulted`, after which its thread no longer talks to it.
@@ -64,8 +66,7 @@
 //! What this crate deliberately does not do: no device protocols (that is `cc-drivers`), no file I/O or profile
 //! storage of its own (that is `cc-config`; the engine only takes and returns settings, and records the drivers'
 //! own lighting, the "unreleased" markers and the device-memory records through `cc_config::HardwareState`, the only
-//! files it causes to be written), no UI code, no effects engine (colour frames come from the caller), and it
-//! never writes device flash unless [`EngineHandle::save_to_hardware`],
+//! files it causes to be written), no UI code, and it never writes device flash unless [`EngineHandle::save_to_hardware`],
 //! [`EngineHandle::persist_all`] or [`EngineHandle::restore_saved`] is called (or a restore is pending for a device
 //! that connects), never on live edits.
 

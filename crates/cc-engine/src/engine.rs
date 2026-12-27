@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 
 use cc_config::{DeviceSetting, HardwareSnapshot, HardwareState};
 use cc_core::{
-    Backend, Bus, Controller, DetectContext, Detected, DeviceDescription, DeviceError, DeviceId, EngineEvent,
-    HotplugEvent, ModeState, PersistCaps, Rgb,
+    Backend, Bus, Controller, DetectContext, Detected, DeviceDescription, DeviceError, DeviceId, Effect,
+    EngineEvent, HotplugEvent, ModeState, PersistCaps, Play, Rgb,
 };
 use crossbeam_channel::{Receiver, Sender};
 use parking_lot::Mutex;
@@ -155,6 +155,7 @@ impl Slot {
             family: self.family.clone(),
             brightness,
             takeover: self.takeover(fallback),
+            play: self.play().cloned(),
         }
     }
 
@@ -165,10 +166,10 @@ impl Slot {
             return None;
         }
         let mode_id = match &self.want {
-            Some(Want::Direct) => None,
+            Some(Want::Direct | Want::Effect(_)) => None,
             Some(Want::Mode(state)) => Some(state.mode),
             None => match self.takeover_setting(fallback)? {
-                DeviceSetting::Direct { .. } => None,
+                DeviceSetting::Direct { .. } | DeviceSetting::Effect { .. } => None,
                 DeviceSetting::Mode { state } => Some(state.mode),
             },
         };
@@ -192,7 +193,36 @@ impl Slot {
                 colors: self.colors.clone(),
             }),
             Want::Mode(state) => Some(DeviceSetting::Mode { state: state.clone() }),
+            Want::Effect(play) => Some(DeviceSetting::Effect {
+                colors: self.colors.clone(),
+                effect: play.effect().clone(),
+            }),
         }
+    }
+
+    /// The effect of ours it shows.
+    fn play(&self) -> Option<&Arc<Play>> {
+        match &self.want {
+            Some(Want::Effect(play)) => Some(play),
+            _ => None,
+        }
+    }
+
+    /// `effect` on this device, on the part `place` of its way.
+    fn play_of(
+        &self,
+        effect: Effect,
+        dark: Option<&BTreeSet<String>>,
+        place: (f64, f64),
+        now: Instant,
+    ) -> Play {
+        let desc = &self.description;
+        let zones = desc.zones.iter();
+        let off: Vec<_> = zones
+            .filter(|z| dark.is_some_and(|d| d.contains(&z.name)))
+            .map(cc_core::Zone::range)
+            .collect();
+        Play::new(effect, desc, |i| off.iter().any(|r| r.contains(&i)), place, now)
     }
 
     /// What it is set to now, also when that has not gone out yet, for [`Shared::restore`].
@@ -232,7 +262,11 @@ impl Slot {
             .clone()
             .map(|s| s.fit_to(self.description.led_count()))
         {
-            Some(s @ DeviceSetting::Direct { .. }) if self.description.direct_mode.is_some() => Some(s),
+            Some(s @ (DeviceSetting::Direct { .. } | DeviceSetting::Effect { .. }))
+                if self.description.direct_mode.is_some() =>
+            {
+                Some(s)
+            }
             Some(DeviceSetting::Mode { state }) if self.description.validate_state(&state).is_ok() => {
                 Some(DeviceSetting::Mode { state })
             }
@@ -260,6 +294,11 @@ impl Slot {
                 Want::Direct
             }
             DeviceSetting::Mode { state } => Want::Mode(state),
+            DeviceSetting::Effect { colors, effect } => {
+                self.colors = colors;
+                let play = self.play_of(effect, Some(&fallback.dark), WHOLE, Instant::now());
+                Want::Effect(Arc::new(play))
+            }
         });
         true
     }
@@ -272,6 +311,9 @@ impl Slot {
         let _ = self.tx.try_send(Command::Wake);
     }
 }
+
+/// All of an effect's way.
+const WHOLE: (f64, f64) = (0.0, 1.0);
 
 /// What a takeover of one device needs besides the device itself: the default colour (for a device with neither a
 /// setting nor a hardware readback) and the device's dark zones.
@@ -354,6 +396,54 @@ impl State {
             }
         }
         taken
+    }
+}
+
+impl State {
+    /// Gives every effect of ours its place. The devices that show the same one side by side, in the order in which the
+    /// app lists them, share its way; a device whose light is off is left out, else the effect would vanish there.
+    /// Returns the devices for which something changed. Costs nothing while no effect runs.
+    fn arrange(&mut self, now: Instant) -> Vec<DeviceId> {
+        let mut row: Vec<(usize, DeviceId, Arc<Play>)> = (self.devices.iter())
+            .filter(|(_, slot)| !slot.is_faulted())
+            .filter_map(|(id, slot)| {
+                let play = Arc::clone(slot.play()?);
+                Some((slot.description.info.kind as usize, id.clone(), play))
+            })
+            .collect();
+        row.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
+        let shares = |id: &DeviceId, play: &Play| {
+            let effect = play.effect();
+            effect.across && effect.kind.has_place() && self.device_brightness(id) > 0
+        };
+        let mut moved = Vec::new();
+        for (_, id, old) in &row {
+            let place = if shares(id, old) {
+                let same =
+                    |r: &&(usize, DeviceId, Arc<Play>)| r.2.effect() == old.effect() && shares(&r.1, &r.2);
+                let all = row.iter().filter(same).count() as f64;
+                let before = row.iter().filter(same).take_while(|r| r.1 != *id).count() as f64;
+                (before / all, 1.0 / all)
+            } else {
+                WHOLE
+            };
+            let Some(slot) = self.devices.get(id) else {
+                continue;
+            };
+            let dark = self.dark_zones.get(id);
+            let mut play = slot.play_of(old.effect().clone(), dark, place, now);
+            play.follow(old, now);
+            if play != **old {
+                moved.push((id.clone(), Arc::new(play)));
+            }
+        }
+        let ids = moved.iter().map(|(id, _)| id.clone()).collect();
+        for (id, play) in moved {
+            if let Some(slot) = self.devices.get_mut(&id) {
+                slot.want = Some(Want::Effect(play));
+            }
+        }
+        ids
     }
 }
 
@@ -480,13 +570,25 @@ impl Shared {
     /// Re-sends every driven, usable device at the current brightness levels (or only `only`). Runs under the state
     /// lock, so sequence numbers and wants stay consistent with concurrent edits.
     fn refresh_locked(&self, st: &mut State, only: Option<&DeviceId>) {
+        let moved = st.arrange(Instant::now());
+        self.send_locked(st, |id| only.is_none_or(|o| o == id) || moved.contains(id));
+    }
+
+    /// Gives the effects their places anew and sends the ones that changed. For everything that can change which devices
+    /// show the same effect.
+    fn settle(&self, st: &mut State) {
+        let moved = st.arrange(Instant::now());
+        if !moved.is_empty() {
+            self.send_locked(st, |id| moved.contains(id));
+        }
+    }
+
+    fn send_locked(&self, st: &mut State, which: impl Fn(&DeviceId) -> bool) {
         let ids: Vec<DeviceId> = st
             .devices
             .iter()
             .filter(|(id, s)| {
-                only.is_none_or(|o| o == *id)
-                    && s.want.is_some()
-                    && !matches!(s.status, DeviceStatus::Faulted { .. })
+                which(id) && s.want.is_some() && !matches!(s.status, DeviceStatus::Faulted { .. })
             })
             .map(|(id, _)| id.clone())
             .collect();
@@ -517,6 +619,36 @@ impl Shared {
                 slot.push_output(seq, output);
             }
         }
+        self.settle(st);
+    }
+
+    /// Shows `effect` on device `id`, which has a direct mode, over the still `colors` (or the ones it has).
+    fn drive_effect(&self, st: &mut State, id: &DeviceId, effect: Effect, colors: Option<Vec<Rgb>>) {
+        let now = Instant::now();
+        let Some(slot) = st.devices.get(id) else {
+            return;
+        };
+        let mut play = slot.play_of(effect, st.dark_zones.get(id), WHOLE, now);
+        // in step with a device that already shows it, else on from where this one is
+        let mut twins = st.devices.values().filter_map(Slot::play);
+        if let Some(from) = twins
+            .find(|p| p.effect() == play.effect())
+            .or_else(|| slot.play())
+        {
+            play.follow(from, now);
+        }
+        if let Some(slot) = st.devices.get_mut(id) {
+            if let Some(colors) = colors {
+                slot.colors = colors;
+            }
+            // something is there to go back to
+            if slot.colors.iter().all(|c| *c == Rgb::BLACK) {
+                slot.colors = play.still(1.0);
+                slot.description.reduce_fixed_colors(&mut slot.colors);
+            }
+            slot.want = Some(Want::Effect(Arc::new(play)));
+        }
+        self.refresh_locked(st, Some(id));
     }
 
     /// Records `state` as what device `id` is driven with and returns the sequence number and output of the
@@ -526,6 +658,7 @@ impl Shared {
         let slot = st.devices.get_mut(id)?;
         slot.want = Some(Want::Mode(state.clone()));
         let output = slot.output(levels)?;
+        self.settle(st);
         Some((self.next_seq(), output.out))
     }
 
@@ -547,7 +680,9 @@ impl Shared {
         };
         let colors = remap_buffer(&slot.description, &desc, &slot.colors);
         let direct = matches!(slot.want, Some(Want::Direct));
-        if let Some(DeviceSetting::Direct { colors: c }) = &mut slot.setting {
+        if let Some(DeviceSetting::Direct { colors: c } | DeviceSetting::Effect { colors: c, .. }) =
+            &mut slot.setting
+        {
             *c = remap_buffer(&slot.description, &desc, c);
         }
         let name = desc.zones.get(zone).map(|z| (z.name.clone(), z.len));
@@ -559,6 +694,8 @@ impl Shared {
         }
         if direct || dropped {
             self.refresh_locked(&mut st, Some(id));
+        } else {
+            self.settle(&mut st);
         }
     }
 
@@ -579,6 +716,7 @@ impl Shared {
             };
             slot.status = DeviceStatus::Faulted { error: error.clone() };
             slot.resuming = false;
+            self.settle(&mut st);
         }
         self.emit(EngineEvent::DeviceFaulted {
             id: id.clone(),
@@ -972,6 +1110,10 @@ impl Shared {
                 check_has_direct(&slot.description)?;
                 self.drive_direct(&mut st, id, colors);
             }
+            DeviceSetting::Effect { colors, effect } => {
+                check_has_direct(&slot.description)?;
+                self.drive_effect(&mut st, id, effect, Some(colors));
+            }
             DeviceSetting::Mode { state } => {
                 slot.description
                     .validate_state(&state)
@@ -1070,6 +1212,7 @@ impl Shared {
                 }
                 st.removed.insert(id.clone(), (Instant::now(), setting));
             }
+            self.settle(&mut st);
             slot
         };
         info!(%id, "device removed");
@@ -1152,6 +1295,21 @@ impl Shared {
             )));
         }
         self.drive_direct(&mut st, id, colors);
+        Ok(())
+    }
+
+    fn set_effect(&self, id: &DeviceId, effect: Effect, colors: Option<Vec<Rgb>>) -> Result<(), EngineError> {
+        if self.is_closed() {
+            return Err(EngineError::ShutDown);
+        }
+        let mut st = self.state.lock();
+        let slot = st
+            .devices
+            .get(id)
+            .ok_or_else(|| EngineError::UnknownDevice(id.clone()))?;
+        slot.check_usable()?;
+        check_has_direct(&slot.description)?;
+        self.drive_effect(&mut st, id, effect, colors);
         Ok(())
     }
 
@@ -1303,6 +1461,7 @@ impl Shared {
             if let Some(slot) = st.devices.get_mut(id) {
                 slot.want = None;
             }
+            self.settle(&mut st);
             self.next_seq()
         };
         self.acked(id, tx, move |reply| Command::Release { seq, reply })
@@ -1374,7 +1533,7 @@ impl Shared {
             devices, dark_zones, ..
         } = &mut *st;
         for (id, slot) in devices.iter_mut() {
-            if slot.is_faulted() || slot.want != Some(Want::Direct) {
+            if slot.is_faulted() || !matches!(slot.want, Some(Want::Direct)) {
                 continue;
             }
             let Some(dark) = dark_zones.get(id) else {
@@ -1390,6 +1549,7 @@ impl Shared {
         if self.is_closed() {
             return;
         }
+        self.settle(&mut st);
         for id in changed {
             debug!(%id, "dark zones changed; re-sending the device");
             self.refresh_locked(&mut st, Some(&id));
@@ -1475,6 +1635,7 @@ impl Shared {
         match setting.fit_to(led_count) {
             DeviceSetting::Direct { colors } => self.set_direct(id, colors),
             DeviceSetting::Mode { state } => self.set_mode(id, state),
+            DeviceSetting::Effect { colors, effect } => self.set_effect(id, effect, Some(colors)),
         }
     }
 
@@ -2216,6 +2377,13 @@ impl EngineHandle {
     /// always the latest. Re-takes control after a release.
     pub fn set_direct(&self, id: &DeviceId, colors: Vec<Rgb>) -> Result<(), EngineError> {
         self.shared().set_direct(id, colors)
+    }
+
+    /// Shows an effect the engine calculates (ADR 0001 #52) until something else is set. The device needs a direct mode.
+    /// Its still colours stay below the effect. Devices with the same effect are in step, and share its way if it runs
+    /// across them. Returns at once.
+    pub fn set_effect(&self, id: &DeviceId, effect: Effect) -> Result<(), EngineError> {
+        self.shared().set_effect(id, effect, None)
     }
 
     /// Writes `colors` into zone `zone` of the device's buffer and shows the buffer; coalesced like

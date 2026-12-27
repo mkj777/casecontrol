@@ -3,7 +3,8 @@
 A native Windows app that detects RGB-capable PC hardware and sets its colours, shows which other software competes
 for the same devices, and coexists with FanControl. It lives next to the clock: a click on its icon opens a small panel
 with everything in it. One small Rust program with its own Win32 interface: it is on screen at once, and while nothing
-happens it uses nothing. No ads, no telemetry, no kernel driver, no admin rights; the only
+happens it uses nothing. Twelve effects, the same on every device, run over all of them together or on each alone.
+No ads, no telemetry, no kernel driver, no admin rights; the only
 network access is the signed auto-update from GitHub releases.
 
 `docs/architecture.md` describes how it works, `docs/decisions/0001-project-decisions.md` what was decided and why, and
@@ -14,7 +15,7 @@ network access is the signed auto-update from GitHub releases.
 
 | Path | Purpose |
 |---|---|
-| `crates/cc-core` | device model, controller and backend traits (no I/O) |
+| `crates/cc-core` | device model, effects, controller and backend traits (no I/O) |
 | `crates/cc-hid` | HID transport on Windows' own calls, scripted fake for tests, hot-plug, named-mutex guard |
 | `crates/cc-nvapi` | dynamic NvAPI binding for GPU illumination |
 | `crates/cc-drivers` | device drivers |

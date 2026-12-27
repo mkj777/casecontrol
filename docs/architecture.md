@@ -178,6 +178,16 @@ re-plug of the device while the app runs (hot-plug, profile re-association by `D
   open for them (Mystic Light).
 - Frame scheduler: when a profile or live color edit is active, coalesces updates to at most `frame_rate` Hz
   (default 30) per device; keep-alive timer per device from `DeviceDescription.keepalive`.
+- Effects (`cc_core::effect`, ADR 0001 #52): `EngineHandle::set_effect` gives a device a `Play`, an effect together with
+  where the device's LEDs are on its way. The picture is a function of the time alone, so the worker threads, which
+  calculate it themselves, and the preview in the panel are in step without talking to each other. Whenever something
+  changes which devices show the same effect (or a brightness of 0, a dark zone, a fault, a size), the engine divides
+  the way anew; a change of the settings goes on from where the effect is. A picture equal to the last one is not sent,
+  and a device that takes long for one gets fewer, so that it is busy for at most a quarter of the time (the graphics
+  card, a wireless mouse). The buffer keeps the still colours below the effect; a profile stores them with the effect
+  added (`cc_config::profile`). What stays when CaseControl keeps the colours at the end, and what is saved to a device,
+  is the effect's still picture. Measured with the sample devices, panel closed, a wave over all five: 0.3 % of one
+  core; without an effect 0.
 - Hot-plug: `HotplugEvent` -> detection by the backends that drive its vendor -> `EngineEvent::DeviceAdded/Removed`.
 - Brightness (ADR 0001 #33, #35): a device brightness per device and a master brightness (0-100 %) scale what goes
   to the device (direct colours, or a hardware mode's brightness parameter inside its range); the stored settings
@@ -468,8 +478,8 @@ What the app needs of a UI framework and nothing else; every module says in its 
   | Direct3D 11 in software (WARP), Direct2D, DirectComposition | 29 ms | 3.1 ms | 12 MB | 0 |
   | Direct3D 11 on the graphics card, Direct2D, DirectComposition | 173 ms | 3.1 ms | 18 MB | 24 MB |
 
-- **Time:** no timer and no frame without a reason. The exceptions end by themselves: a tooltip's delay and a blinking
-  text cursor (for 5 s).
+- **Time:** no timer and no frame without a reason. The exceptions end by themselves: a tooltip's delay, a blinking
+  text cursor (for 5 s), and the preview of a running effect, which ends when the panel closes.
 - **Screen readers** (`a11y`): the boxes with a name or a text through AccessKit, which starts only when a program asks.
 - **Tests** (`stage`): a window that is only memory. A test clicks and types by the names of the controls, and can take
   a picture.

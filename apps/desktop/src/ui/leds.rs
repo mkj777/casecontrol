@@ -157,9 +157,13 @@ impl Leds {
         } else {
             f32::from(f.view.brightness) * f32::from(app.devices.lighting.master_brightness) / 10_000.0
         };
+        let live = f.live(ui.now());
+        if f.plays().is_some() && level > 0.0 {
+            ui.wake_at(ui.now() + super::home::PICTURE);
+        }
         let picture = Preview {
             desc: f.desc(),
-            colors: f.seen.as_deref(),
+            colors: live.as_deref(),
             by_zone: grain == Some(Grain::Zone),
             dark: &f.dark_zones,
             level,

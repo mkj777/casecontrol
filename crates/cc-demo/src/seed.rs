@@ -155,7 +155,7 @@ mod tests {
                     .find(|d| d.info.id == *id)
                     .unwrap_or_else(|| panic!("{id} is a sample device"));
                 match setting {
-                    DeviceSetting::Direct { colors } => {
+                    DeviceSetting::Direct { colors } | DeviceSetting::Effect { colors, .. } => {
                         assert_eq!(colors.len(), desc.led_count(), "{}: {id}", profile.name);
                     }
                     DeviceSetting::Mode { state } => {
