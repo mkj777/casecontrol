@@ -30,7 +30,13 @@ describe('effects', () => {
   })
 
   it.each(samples.effects)('$kind looks as in the app', ({ kind, speed, pictures, still }) => {
-    const effect = { ...startEffect(kind as EffectKind, [[255, 0, 0], [0, 0, 255]]), speed }
+    const effect = {
+      ...startEffect(kind as EffectKind, [
+        [255, 0, 0],
+        [0, 0, 255],
+      ]),
+      speed,
+    }
     const play = new Play(effect, places(samples.device, zones, [0, 1]))
     for (const { seconds, leds } of pictures) {
       const ours = play.colours(seconds * play.rate, 1)

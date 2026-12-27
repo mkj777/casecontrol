@@ -10,6 +10,14 @@ updates:
       cargo:
         patterns: ['*']
 
+  - package-ecosystem: npm
+    directory: /apps/website
+    schedule:
+      interval: weekly
+    groups:
+      website:
+        patterns: ['*']
+
   - package-ecosystem: github-actions
     directory: /
     schedule:

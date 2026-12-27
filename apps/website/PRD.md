@@ -23,31 +23,43 @@ page in 3D, and a copy of the real panel sets its light, with the app's own effe
 ## 3. User stories
 
 ### US-001: See what it is
+
 As someone looking for RGB software, I want to see at once what CaseControl is, so that I can decide whether to read on.
+
 - [ ] The brand, one sentence that says what it is, the system it needs and the download are in the first screen, on a
       desktop (1440 x 900) and on a phone (390 x 844).
 
 ### US-002: Try the light
+
 As a visitor, I want to use the panel, so that I know what the app feels like.
+
 - [ ] Colour, effect, brightness and each device's switch change the 3D desk, the brand and the panel together.
 - [ ] Everything works with the keyboard alone, and with a finger.
 
 ### US-003: Know whether my hardware works
+
 As the owner of a PC, I want to read which devices are supported, so that I do not install it for nothing.
+
 - [ ] The devices CaseControl was tested with are listed by their full names, with what can be controlled on each.
 - [ ] It says what is known but untested, and what does not work.
 
 ### US-004: Trust it
+
 As a careful user, I want to know what the program does to my PC, so that I can trust it.
+
 - [ ] No ads, no telemetry, no kernel driver, no administrator rights, and which network access there is.
 - [ ] The licence and the source are linked.
 
 ### US-005: Connect it to Home Assistant
+
 As someone with Home Assistant, I want to know what I need and what I get.
+
 - [ ] Three steps, what it needs (an MQTT broker, the MQTT integration), and that it is off by default.
 
 ### US-006: Get it
+
 As a visitor, I want the current version, not an old one.
+
 - [ ] Every download button leads to the newest release, without a version in the link.
 
 ## 4. Functional requirements

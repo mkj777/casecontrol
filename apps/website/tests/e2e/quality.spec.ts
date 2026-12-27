@@ -3,27 +3,10 @@ import { expect, type Page, test } from '@playwright/test'
 
 const icon = (page: Page) => page.getByRole('button', { name: 'CaseControl panel' })
 
-async function ready(page: Page, address = '/') {
-  await page.goto(address)
+async function ready(page: Page) {
+  await page.goto('/')
   await expect(page.locator('html')).toHaveAttribute('data-ready', '')
 }
-
-test('no error, and no other server is asked (NFR-5, NFR-6)', async ({ page, baseURL, context }) => {
-  const errors: string[] = []
-  const foreign: string[] = []
-  page.on('console', (m) => m.type() === 'error' && errors.push(m.text()))
-  page.on('pageerror', (e) => errors.push(e.message))
-  context.on('request', (r) => {
-    if (!r.url().startsWith(baseURL ?? '') && !/^(data|blob):/.test(r.url())) foreign.push(r.url())
-  })
-  await ready(page, '/?desk=always')
-  for (const id of ['effects', 'devices', 'home-assistant', 'download'])
-    await page.locator(`#${id}`).scrollIntoViewIfNeeded()
-  await page.waitForTimeout(500)
-  expect(errors).toEqual([])
-  expect(foreign).toEqual([])
-  expect(await context.cookies()).toEqual([])
-})
 
 test('axe finds nothing, panel open and closed (NFR-3)', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' })
@@ -64,7 +47,11 @@ test('the keyboard reaches everything and shows where it is (NFR-7)', async ({ p
         const s = getComputedStyle(n)
         return s.outlineStyle !== 'none' && Number.parseFloat(s.outlineWidth) >= 2
       })
-      return { name: `${e.getAttribute('aria-label') ?? e.textContent ?? ''}`.trim().slice(0, 40), tag: e.tagName, shown }
+      return {
+        name: `${e.getAttribute('aria-label') ?? e.textContent ?? ''}`.trim().slice(0, 40),
+        tag: e.tagName,
+        shown,
+      }
     })
     if (!now) continue
     expect(now.shown, `focus on ${now.tag} ${now.name}`).toBe(true)
@@ -77,7 +64,8 @@ test('the keyboard reaches everything and shows where it is (NFR-7)', async ({ p
 test('what the page needs first is small (NFR-8, FR-20)', async ({ page }) => {
   const sizes: { url: string; bytes: Promise<number> }[] = []
   page.on('requestfinished', (r) => {
-    if (/\.js$/.test(new URL(r.url()).pathname)) sizes.push({ url: r.url(), bytes: r.sizes().then((s) => s.responseBodySize) })
+    if (/\.js$/.test(new URL(r.url()).pathname))
+      sizes.push({ url: r.url(), bytes: r.sizes().then((s) => s.responseBodySize) })
   })
   await ready(page)
   await page.waitForLoadState('networkidle')

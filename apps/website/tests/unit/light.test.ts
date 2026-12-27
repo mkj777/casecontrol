@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest'
-import { createLightStore, type LightStore } from '../../src/lighting/application/store'
 import { Show } from '../../src/lighting/application/show'
+import { createLightStore, type LightStore } from '../../src/lighting/application/store'
 import { discToRgb, parseHex, rgbToDisc, toHex } from '../../src/lighting/domain/colour'
 import { DEVICES } from '../../src/lighting/domain/devices'
 import { shownColour, shownEffect } from '../../src/lighting/domain/light'
@@ -9,7 +9,7 @@ let store: LightStore
 const picture = (seconds = 0) => new Show().picture(store.get(), seconds, true)
 
 beforeEach(() => {
-  store = createLightStore()
+  store = createLightStore('Evening', () => 0)
 })
 
 describe('the light of the devices', () => {
@@ -49,7 +49,12 @@ describe('the light of the devices', () => {
     store.setOn('keyboard', true)
     expect(picture().keyboard[0]).toEqual([50, 25, 0])
     store.setOn('everything', false)
-    expect(Object.values(picture()).flat().flat().every((v) => v === 0)).toBe(true)
+    expect(
+      Object.values(picture())
+        .flat()
+        .flat()
+        .every((v) => v === 0),
+    ).toBe(true)
   })
 
   it('the graphics card is white only (FR-16)', () => {
@@ -88,7 +93,12 @@ describe('colours', () => {
   })
 
   it('finds a colour of the disc again', () => {
-    for (const c of [[255, 0, 0], [0, 255, 0], [255, 96, 0], [255, 255, 255]] as const) {
+    for (const c of [
+      [255, 0, 0],
+      [0, 255, 0],
+      [255, 96, 0],
+      [255, 255, 255],
+    ] as const) {
       const { hue, saturation } = rgbToDisc(c)
       expect(toHex(discToRgb(hue, saturation))).toBe(toHex(c))
     }

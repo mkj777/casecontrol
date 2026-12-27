@@ -1,6 +1,6 @@
 ---
 name: verify
-description: Start CaseControl with sample devices, use it like a person and take pictures of the whole panel. Use it before calling a visible change done.
+description: Start CaseControl with sample devices, or its website, use it like a person and take pictures of it. Use it before calling a visible change done.
 ---
 
 # Try CaseControl
@@ -41,5 +41,21 @@ start one, and never run an installer or uninstaller under the real name (step 6
      "-DAPP=$(cygpath -wa target/debug/casecontrol-desktop.exe)" "-DOUT=$(cygpath -wa target/trial-setup.exe)" \
      apps/desktop/installer/casecontrol.nsi
    ```
+
+## Try the website
+
+It is in `apps/website` and has nothing to do with real devices. Everything runs headless.
+
+1. `bash scripts/check.sh website` checks all of it. While working, in `apps/website`: `npm run lint`, `npm run types`,
+   `npm run unit`, and after `npm run build` one part of the browser tests, such as `npx playwright test --project=phone`.
+   The projects `desk` and `desk on a phone` use the graphics card; only with `CI=1` the processor calculates the 3D desk,
+   which can slow the whole computer down. Run one test command at a time, with the one worker that is set.
+2. `npm run build`, then `npm run serve` shows the finished site on http://localhost:4173 with the headers it has on Vercel.
+   `?desk=always` shows the 3D desk even without a graphics card. `[data-desk]` says what it does: `running`, `still`,
+   `paused` or `picture`.
+3. Photograph it with Playwright's Chromium; `--enable-gpu --use-angle=d3d11` uses the graphics card. Look at a desktop
+   (1440 x 900) and a phone (390 x 844).
+4. `SITE=https://<address> npx playwright test` and `SITE=https://<address> npm run lighthouse` try a deployed version.
+5. When the look of the desk or the panel changes, make the pictures in `public/` again: `scripts/pictures.mjs` says how.
 
 What needs the real devices is in `docs/testing-hardware.md` and is for the owner.

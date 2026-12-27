@@ -20,7 +20,7 @@ env:
   CARGO_INCREMENTAL: 0
 
 jobs:
-  check:
+  app:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: windows-latest
     steps:
@@ -32,7 +32,42 @@ jobs:
 
       - name: Check
         shell: bash
-        run: bash scripts/check.sh
+        run: bash scripts/check.sh format lint tests deps
+
+  # A release does not contain the website, so it does not wait for it.
+  website:
+    if: (github.ref_type != 'tag') && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/website/package-lock.json
+
+      - name: Check
+        run: bash scripts/check.sh website
+
+  # The one check that main requires: everything above passed.
+  check:
+    if: always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
+    needs: [app, website]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Everything passed
+        env:
+          APP: ${{ needs.app.result }}
+          WEBSITE: ${{ needs.website.result }}
+          TAG: ${{ github.ref_type == 'tag' }}
+        run: |
+          echo "app: $APP, website: $WEBSITE"
+          [ "$APP" = success ]
+          [ "$WEBSITE" = success ] || { [ "$TAG" = true ] && [ "$WEBSITE" = skipped ]; }
 
   # The installer of every pull request can be downloaded from its run and tried. A release builds its own.
   installer:

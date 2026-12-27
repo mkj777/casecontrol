@@ -34,7 +34,14 @@ test.describe('without JavaScript', () => {
       'NVIDIA GeForce RTX 5080 Founders Edition',
     ])
       await expect(main).toContainText(device)
-    for (const fact of [/no ads/i, /no telemetry/i, /no kernel driver/i, /administrator rights/i, /MQTT/, /off by default/i])
+    for (const fact of [
+      /no ads/i,
+      /no telemetry/i,
+      /no kernel driver/i,
+      /administrator rights/i,
+      /MQTT/,
+      /off by default/i,
+    ])
       await expect(main).toContainText(fact)
     expect(await main.locator('#home-assistant ol > li').count()).toBe(3)
   })
@@ -76,7 +83,9 @@ test('pictures have a text and a size (FR-9)', async ({ page }) => {
 
 test('every link inside the page has a target', async ({ page }) => {
   await page.goto('/')
-  const targets = await page.locator('a[href^="#"]').evaluateAll((links) => links.map((a) => a.getAttribute('href') ?? ''))
+  const targets = await page
+    .locator('a[href^="#"]')
+    .evaluateAll((links) => links.map((a) => a.getAttribute('href') ?? ''))
   expect(targets.length).toBeGreaterThan(3)
   for (const target of targets) await expect(page.locator(target)).toHaveCount(1)
 })
