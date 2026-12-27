@@ -128,7 +128,7 @@ body {
 [data-dock="no"] .panel {
   display: none;
 }
-@media (min-width: 64rem) {
+@media (min-width: 64rem) and (min-height: 50rem) {
   [data-dock="auto"] .panel {
     display: flex;
   }

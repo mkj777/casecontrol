@@ -13,7 +13,7 @@ export function Dock() {
   const dock = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
-    const wide = matchMedia('(min-width: 64rem)')
+    const wide = matchMedia('(min-width: 64rem) and (min-height: 50rem)')
     const look = () => setRoom(wide.matches && scrollY < innerHeight * 0.45)
     look()
     const stop = new AbortController()
@@ -77,7 +77,10 @@ export function Dock() {
         className="flex h-12 cursor-pointer items-center gap-3 rounded-xl border border-border-strong bg-bg pr-4 pl-2.5 text-text hover:bg-hover"
       >
         <Logo />
-        <span className="text-sm sm:sr-only">CaseControl panel</span>
+        <span className="text-sm sm:sr-only">
+          <span className="sr-only">CaseControl </span>
+          Panel
+        </span>
         <span className="min-w-10 text-sm tabular-nums max-sm:hidden">
           {time?.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) ?? ''}
         </span>

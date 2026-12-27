@@ -80,7 +80,8 @@ Content (it is in the delivered HTML, also without JavaScript):
 
 The panel:
 
-- **FR-10** On a wide screen the panel is open in the first screen. On a narrow one a button opens it.
+- **FR-10** On a wide screen the panel is open in the first screen. On a narrow one, and on a low one where it would
+  cover the brand, a button opens it.
 - **FR-11** Choosing an effect in the panel or in the list of effects changes both and the desk.
 - **FR-12** Choosing a colour (disc, quick colours, hex field) ends the effect and shows the colour.
 - **FR-13** Brightness and the switches act on what is chosen: everything or one device.

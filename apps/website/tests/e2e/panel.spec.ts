@@ -29,6 +29,19 @@ test('is open on a wide screen, behind its icon on a narrow one (FR-10, FR-15)',
   await expect(panel(page)).toBeVisible()
 })
 
+test('a low laptop screen keeps the brand free: the panel waits behind its icon (FR-10)', async ({
+  page,
+  isMobile,
+}) => {
+  test.skip(isMobile, 'a phone has its own rule')
+  await page.setViewportSize({ width: 1280, height: 720 })
+  await page.goto('/')
+  await expect(page.locator('html')).toHaveAttribute('data-ready', '')
+  await expect(panel(page)).toBeHidden()
+  await icon(page).click()
+  await expect(panel(page)).toBeVisible()
+})
+
 test('an effect in the panel is the effect of the list, and the other way round (FR-11)', async ({ page }) => {
   await open(page)
   await panel(page).getByRole('combobox', { name: 'Effect' }).click()
