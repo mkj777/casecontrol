@@ -445,6 +445,22 @@ mod tests {
     }
 
     #[test]
+    fn the_right_button_does_not_take_a_drag_away() {
+        let mut s = stage();
+        let r = s.place("Level").expect("the slider");
+        let (x, y, none) = (r.x + 8.0, r.y + r.h / 2.0, Mods::default());
+        s.send(Event::Move(x, y, none))
+            .send(Event::Down(Button::Left, x, y, none, 1))
+            .send(Event::Move(x + 50.0, y, none))
+            .send(Event::Down(Button::Right, x + 50.0, y, none, 1))
+            .send(Event::Up(Button::Right, x + 50.0, y, none))
+            .send(Event::Move(x + 100.0, y, none));
+        assert_eq!((s.app.level, s.app.saved.len()), (50.0, 0), "still held");
+        s.send(Event::Up(Button::Left, x + 100.0, y, none));
+        assert_eq!(s.app.saved, [50.0], "and it has an end");
+    }
+
+    #[test]
     fn what_is_under_way_when_the_window_goes_is_not_lost() {
         let mut s = stage();
         let r = s.place("Level").expect("the slider");

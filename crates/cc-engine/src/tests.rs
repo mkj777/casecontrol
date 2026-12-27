@@ -3942,6 +3942,36 @@ fn devices_with_the_same_effect_share_its_way_and_its_time() {
 }
 
 #[test]
+fn a_device_that_comes_back_is_in_step_again() {
+    let log = Log::default();
+    let e = engine(60, vec![Box::new(two(&log))]);
+    let effect = EffectKind::Breathing.start(&[RED]);
+    for n in [1, 2] {
+        e.set_effect(&id(n), effect.clone()).unwrap();
+    }
+    let start = Instant::now();
+    // several moments of a breath: at a single one two different phases can look the same
+    let breath = |n| {
+        let play = play(&e, n).expect("an effect");
+        let at = |i| start + SECOND + i * SECOND / 4;
+        (0..12).map(|i| play.colors(at(i), 1.0)).collect::<Vec<_>>()
+    };
+    assert_eq!(breath(1), breath(2));
+
+    // one alone
+    e.release(&id(1)).unwrap();
+    std::thread::sleep(SECOND / 2);
+    e.set_device_brightness(&id(1), 90).unwrap();
+    assert_eq!(breath(1), breath(2), "switched on again");
+
+    // the first of several that come back together
+    e.release(&id(1)).unwrap();
+    std::thread::sleep(SECOND / 2);
+    e.set_master_brightness(80);
+    assert_eq!(breath(1), breath(2), "brought back with everything");
+}
+
+#[test]
 fn an_effect_leaves_still_colours_when_the_computer_goes_down() {
     let log = Log::default();
     let b = FakeBackend::new("f", vec![saving(1)], &log);
