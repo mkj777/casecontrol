@@ -1,0 +1,246 @@
+/* An icon moves once when it comes into view, and as long as it (or what it belongs to) is pointed at or chosen. */
+.icon {
+  --turns: 0;
+  overflow: visible;
+  flex: none;
+}
+[data-seen] .icon {
+  --turns: 1;
+}
+:is(a, button, label, li, [role="radio"]):is(:hover, :focus-visible) .icon,
+[data-checked] .icon {
+  --turns: infinite;
+}
+
+.lamp-a {
+  stroke: var(--lamp-a);
+}
+.lamp-b {
+  stroke: var(--lamp-b);
+}
+.lamp-c {
+  stroke: var(--lamp-c);
+}
+.fill-a {
+  fill: var(--lamp-a);
+  stroke: none;
+}
+.fill-b {
+  fill: var(--lamp-b);
+  stroke: none;
+}
+.fill-c {
+  fill: var(--lamp-c);
+  stroke: none;
+}
+.icon :is([class^="lamp"], [class^="fill"]) {
+  transition:
+    stroke 0.5s,
+    fill 0.5s;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .icon [class] {
+    animation-duration: 2.4s;
+    animation-timing-function: ease-in-out;
+    animation-iteration-count: var(--turns);
+    transform-origin: center;
+  }
+  .icon .late {
+    animation-delay: -0.8s;
+  }
+  .icon .later {
+    animation-delay: -1.6s;
+  }
+  .icon .turns {
+    animation-name: i-turn;
+    animation-duration: 3s;
+    animation-timing-function: linear;
+    transform-origin: 24px 24px;
+  }
+  .icon .breath {
+    animation-name: i-breath;
+  }
+  .icon .breath-in {
+    animation-name: i-breath-in;
+  }
+  .icon :is(.beat, .pulse, .draws) {
+    stroke-dasharray: 100;
+    animation-name: i-draw;
+  }
+  .icon .beat {
+    animation-duration: 1.6s;
+  }
+  .icon .bar {
+    animation-name: i-bar;
+    animation-duration: 1.2s;
+  }
+  .icon .slide {
+    animation-name: i-slide;
+  }
+  .icon .veil {
+    animation-name: i-veil;
+  }
+  .icon .swell {
+    animation-name: i-swell;
+    animation-timing-function: linear;
+  }
+  .icon .star {
+    animation-name: i-star;
+  }
+  .icon .scan {
+    animation-name: i-scan;
+  }
+  .icon .ring {
+    animation-name: i-ring;
+    animation-timing-function: ease-out;
+  }
+  .icon .flame {
+    animation-name: i-flame;
+    animation-duration: 0.9s;
+    transform-origin: 24px 41px;
+  }
+  .icon .drop {
+    animation-name: i-drop;
+    animation-duration: 1.1s;
+  }
+  .icon .pops {
+    animation-name: i-pop;
+    animation-duration: 1.8s;
+    transform-origin: 38px 28px;
+  }
+  .icon .left {
+    animation-name: i-left;
+    animation-duration: 1.8s;
+  }
+  .icon .right {
+    animation-name: i-right;
+    animation-duration: 1.8s;
+  }
+  .icon :is(.bulb, .rays) {
+    animation-name: i-glow;
+    animation-duration: 1.8s;
+  }
+}
+@keyframes i-turn {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@keyframes i-breath {
+  50% {
+    transform: scale(0.62);
+    opacity: 0.3;
+  }
+}
+@keyframes i-breath-in {
+  50% {
+    transform: scale(0.35);
+    opacity: 0.4;
+  }
+}
+@keyframes i-draw {
+  from {
+    stroke-dashoffset: 100;
+  }
+  70%,
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+@keyframes i-bar {
+  50% {
+    transform: scaleY(0.35);
+  }
+}
+@keyframes i-slide {
+  50% {
+    transform: translateX(5px);
+  }
+}
+@keyframes i-veil {
+  50% {
+    transform: translateX(3px) scaleY(0.8);
+    opacity: 0.35;
+  }
+}
+@keyframes i-swell {
+  to {
+    transform: translateX(-24px);
+  }
+}
+@keyframes i-star {
+  50% {
+    transform: scale(0.2);
+    opacity: 0.2;
+  }
+}
+@keyframes i-scan {
+  25% {
+    transform: translateX(-13px);
+  }
+  75% {
+    transform: translateX(13px);
+  }
+}
+@keyframes i-ring {
+  from {
+    transform: scale(0.2);
+    opacity: 1;
+  }
+  85%,
+  to {
+    transform: scale(1.2);
+    opacity: 0;
+  }
+}
+@keyframes i-flame {
+  50% {
+    transform: scale(0.94, 0.86) skewX(3deg);
+  }
+}
+@keyframes i-drop {
+  45% {
+    transform: translateY(3px);
+  }
+}
+@keyframes i-pop {
+  0%,
+  15% {
+    transform: scale(0);
+    opacity: 0;
+  }
+  45% {
+    transform: none;
+    opacity: 1;
+  }
+}
+@keyframes i-left {
+  40% {
+    transform: translateX(-3px);
+  }
+  60% {
+    transform: translateX(1px);
+  }
+}
+@keyframes i-right {
+  40% {
+    transform: translateX(3px);
+  }
+  60% {
+    transform: translateX(-1px);
+  }
+}
+@keyframes i-glow {
+  0%,
+  20% {
+    opacity: 0.15;
+  }
+  50%,
+  60% {
+    opacity: 1;
+  }
+  75% {
+    opacity: 0.5;
+  }
+}

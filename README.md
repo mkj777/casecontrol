@@ -27,6 +27,7 @@ network access is the signed auto-update from GitHub releases and, if you switch
 | `crates/cc-ui` | the interface toolkit: window, layout, drawing, text, controls |
 | `crates/cc-demo` | sample devices, profiles and programs, for trying the app without touching anything real |
 | `apps/desktop` | the app and its installer |
+| `apps/website` | the website, [casecontrol.maximiliankielholz.de](https://casecontrol.maximiliankielholz.de) |
 | `scripts` | the checks, the installer and its signature, trying the app |
 | `reference/openrgb` | GPLv2 sources copied for protocol reference |
 
@@ -42,13 +43,16 @@ and to read and write `casecontrol/#`.
 ## Build and check
 
 ```
-bash scripts/check.sh                                 # everything CI checks: format, lint, tests, dependencies
+bash scripts/check.sh                                 # everything CI checks: format, lint, tests, dependencies, website
+bash scripts/check.sh website                         # only the website
 cargo run -p casecontrol-desktop --features demo      # the app with sample devices; touches nothing real
 cargo run -p casecontrol-desktop                      # the app with your devices
 bash scripts/installer.sh                             # the setup, in target/release
 ```
 
-`check.sh` needs [cargo-nextest](https://nexte.st) and [cargo-deny](https://github.com/EmbarkStudios/cargo-deny).
+`check.sh` needs [cargo-nextest](https://nexte.st) and [cargo-deny](https://github.com/EmbarkStudios/cargo-deny), and
+[Node.js](https://nodejs.org) 24 or later for the website. The website alone: `npm ci` and `npm run dev` in `apps/website`; what it has
+to do is in `apps/website/PRD.md`.
 How to click through the app and photograph it from a script is in `.claude/skills/verify/SKILL.md`.
 
 Read-only hardware probes (never run in CI):

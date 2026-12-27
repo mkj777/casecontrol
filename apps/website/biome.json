@@ -1,0 +1,20 @@
+{
+  "$schema": "https://biomejs.dev/schemas/2.6.12/schema.json",
+  "files": {
+    "includes": [
+      "**",
+      "!dist",
+      "!dist-server",
+      "!tests/unit/effects.json",
+      "!package-lock.json",
+      "!test-results",
+      "!playwright-report",
+      "!lighthouse",
+      "!.vercel"
+    ]
+  },
+  "formatter": { "indentStyle": "space", "indentWidth": 2, "lineWidth": 120 },
+  "javascript": { "formatter": { "quoteStyle": "single", "semicolons": "asNeeded" } },
+  "css": { "parser": { "tailwindDirectives": true } },
+  "linter": { "rules": { "preset": "recommended" } }
+}

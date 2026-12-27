@@ -1,0 +1,178 @@
+@import "tailwindcss";
+@import "./site/icons.css";
+
+/* only what the page uses: the letters of English */
+@font-face {
+  font-family: "Anybody";
+  src: url("@fontsource-variable/anybody/files/anybody-latin-standard-normal.woff2") format("woff2");
+  font-weight: 100 900;
+  font-stretch: 50% 150%;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Atkinson";
+  src: url("@fontsource-variable/atkinson-hyperlegible-next/files/atkinson-hyperlegible-next-latin-wght-normal.woff2")
+    format("woff2");
+  font-weight: 200 800;
+  font-display: swap;
+}
+
+/* the tokens of the app: crates/cc-ui/src/theme.rs, docs/design-system.md */
+@theme {
+  --color-*: initial;
+  --color-black: #000;
+  --color-white: #fff;
+  --color-bg: #151515;
+  --color-surface: #1c1c1c;
+  --color-row-hover: #1e1e1e;
+  --color-raised: #222222;
+  --color-border: #262626;
+  --color-chosen: #292929;
+  --color-hover: #2e2e2e;
+  --color-border-strong: #383838;
+  --color-disabled: #6e6e6e;
+  --color-faint: #8a8a8a;
+  --color-muted: #a0a0a0;
+  --color-text: #ededed;
+  /* with the lights on */
+  --color-day: #e9e9e9;
+  --color-ink: #101010;
+  --color-ink-muted: #4a4a4a;
+  --color-line: #c4c4c4;
+
+  --font-sans: "Atkinson", system-ui, sans-serif;
+  --font-mono: "Cascadia Mono", Consolas, ui-monospace, monospace;
+}
+
+:root {
+  color-scheme: dark;
+  --light-a: #4b0fa0;
+  --light-b: #ff4d2e;
+  --light-c: #ffa21f;
+}
+/* dark colours of the light are lifted, so that icons can be seen */
+.icon {
+  --lamp-a: oklch(from var(--light-a) max(l, 0.64) c h);
+  --lamp-b: oklch(from var(--light-b) max(l, 0.64) c h);
+  --lamp-c: oklch(from var(--light-c) max(l, 0.64) c h);
+}
+html {
+  scroll-padding-top: 4rem;
+  background: #000;
+}
+body {
+  font-size: 1.0625rem;
+  line-height: 1.6;
+  color: var(--color-text);
+}
+@media (prefers-reduced-motion: no-preference) {
+  html {
+    scroll-behavior: smooth;
+  }
+}
+
+:focus-visible,
+:has(> input:focus-visible):not(label, form, section, div) {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+.panel :focus-visible {
+  outline-color: var(--color-text);
+}
+
+.display {
+  font-family: "Anybody", var(--font-sans);
+  font-weight: 750;
+  font-stretch: 112%;
+  line-height: 1.1;
+  letter-spacing: -0.01em;
+}
+
+/* the name: across the screen, a lamp */
+.brand {
+  display: block;
+  font-family: "Anybody", var(--font-sans);
+  font-weight: 900;
+  /* as wide as the screen: "Control" is 4.25 letters' heights wide, "CaseControl" 6.29 */
+  font-size: calc((100vw - 1.6rem) / 4.3);
+  font-stretch: 100%;
+  letter-spacing: -0.035em;
+  line-height: 0.88;
+  color: transparent;
+  background: linear-gradient(90deg, #5a1ea6, #d2297f 40%, #fe573a 70%, #fea632) text;
+}
+@media (min-width: 40rem) {
+  .brand {
+    font-size: min(calc((100vw - 3.4rem) / 6.32), 34svh);
+    font-stretch: 90%;
+    white-space: nowrap;
+  }
+}
+
+.disc {
+  background:
+    radial-gradient(closest-side, #fff, transparent 92%),
+    conic-gradient(from 90deg, #f00, #f0f, #00f, #0ff, #0f0, #ff0, #f00);
+}
+.thumb {
+  cursor: pointer;
+}
+.thumb-bar {
+  background: linear-gradient(#8a8a8a, #8a8a8a) center / 2px 40% no-repeat;
+}
+
+/* open by itself on a wide screen, until the page knows more */
+[data-dock="auto"] .panel {
+  display: none;
+}
+[data-dock="no"] .panel {
+  display: none;
+}
+@media (min-width: 64rem) and (min-height: 50rem) {
+  [data-dock="auto"] .panel {
+    display: flex;
+  }
+}
+
+/* away while the page shows a download button of its own; back for the keyboard, and always there without JavaScript */
+.site-header {
+  transition: translate 0.25s ease-out;
+}
+.site-header[data-away]:not(:focus-within) {
+  translate: 0 -101%;
+}
+@media (prefers-reduced-motion: reduce) {
+  .site-header {
+    transition: none;
+  }
+}
+@media (scripting: none) {
+  .site-header[data-away] {
+    translate: none;
+  }
+}
+
+/* the bar is away there */
+#download {
+  scroll-margin-top: -4rem;
+}
+
+/* what stands on the desk must stay readable */
+.shade {
+  background: linear-gradient(90deg, #000c 30%, transparent 62%);
+}
+.shade-left {
+  background: linear-gradient(270deg, #000c 30%, transparent 58%);
+}
+.shade-corner {
+  background: radial-gradient(farthest-side at 0% 100%, #000d 45%, transparent);
+}
+@media (max-width: 63.99rem) {
+  .shade,
+  .shade-left {
+    background: linear-gradient(transparent, #000d 5rem);
+  }
+  #download {
+    background: linear-gradient(#000d 40%, transparent 55%);
+  }
+}

@@ -26,6 +26,8 @@ crates/
 apps/
   desktop/                 the app: panel, tray, start, exit, logon task, updates, and the modes without a window
     installer/             the NSIS script of the setup
+  website/                 the website (Vite, React, three.js), delivered as finished HTML; its contexts are lighting,
+                           showroom (the 3D desk) and product
 scripts/                   check.sh (everything CI checks), installer.sh, drive.ps1 (tries the app)
 docs/                      research, decisions, this file
 reference/openrgb/         copied GPLv2 sources used as protocol reference

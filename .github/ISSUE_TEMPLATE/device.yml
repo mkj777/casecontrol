@@ -1,0 +1,52 @@
+name: Report a device
+description: You tried CaseControl with your hardware, or you want yours to be supported.
+title: 'Device: '
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you! Every report helps CaseControl to work with more RGB hardware, whether it worked or not.
+        Please leave out serial numbers and anything else that is private.
+  - type: input
+    id: device
+    attributes:
+      label: Device
+      description: The full name, as on the box or on the maker's page.
+      placeholder: MSI MAG X670E TOMAHAWK WIFI
+    validations:
+      required: true
+  - type: dropdown
+    id: result
+    attributes:
+      label: What happens in CaseControl?
+      options:
+        - It works
+        - It is found, but something is wrong
+        - It is not found
+        - I have not tried it yet
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Details
+      description: What works, what does not, and which lights or zones the device has.
+  - type: input
+    id: ids
+    attributes:
+      label: Hardware IDs
+      description: >-
+        If you can: Device Manager, the device, Properties, Details, Hardware Ids. Only the part with VID and PID (USB) or
+        VEN, DEV and SUBSYS (graphics card).
+      placeholder: VID_1462&PID_7D75
+  - type: input
+    id: version
+    attributes:
+      label: Version of CaseControl
+      placeholder: 0.2.0
+  - type: checkboxes
+    id: testing
+    attributes:
+      label: Testing
+      options:
+        - label: I would try a version made for this device and say how it went.

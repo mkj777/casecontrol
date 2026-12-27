@@ -18,6 +18,14 @@ updates:
       - dependency-name: windows-registry
         update-types: ['version-update:semver-major', 'version-update:semver-minor']
 
+  - package-ecosystem: npm
+    directory: /apps/website
+    schedule:
+      interval: weekly
+    groups:
+      website:
+        patterns: ['*']
+
   - package-ecosystem: github-actions
     directory: /
     schedule:

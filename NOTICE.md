@@ -80,3 +80,17 @@ The icons in the app are [Lucide](https://lucide.dev) icons (version 1.84.0); th
 
 Third-party Rust crates keep their own licences; `deny.toml` lists the allowed ones. The installer is built with
 [NSIS](https://nsis.sourceforge.io) (zlib/libpng licence).
+
+## Website
+
+The website in `apps/website` delivers these works with its pages; their licences are in the packages of the same name:
+
+| Work | Licence |
+| --- | --- |
+| [React](https://react.dev), Copyright (c) Meta Platforms, Inc. and affiliates | MIT |
+| [Base UI](https://base-ui.com), Copyright (c) 2019 Material-UI SAS | MIT |
+| [three.js](https://threejs.org), Copyright (c) three.js authors | MIT |
+| [Anybody](https://github.com/Etcetera-Type-Co/Anybody), Copyright 2022 The Anybody Project Authors | SIL Open Font License 1.1 |
+| [Atkinson Hyperlegible Next](https://github.com/googlefonts/atkinson-hyperlegible-next), Copyright 2020-2024 The Atkinson Hyperlegible Next Project Authors | SIL Open Font License 1.1 |
+
+Its icons were drawn for it and are part of CaseControl.
