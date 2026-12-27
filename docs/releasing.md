@@ -20,9 +20,12 @@ hand. Installed apps pick a release up through the updater (see "Updates" in `do
 1. `version`: fails unless the tag (without `v`) equals the version in `Cargo.toml`.
 2. `checks`: runs `ci.yml` as a reusable workflow (`scripts/check.sh`).
 3. `release` (`windows-latest`, the only job with `contents: write`): `scripts/installer.sh` builds the setup;
-   `cargo tauri signer sign --app-version <version>` signs it with the `TAURI_SIGNING_PRIVATE_KEY` and
-   `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` secrets; then the GitHub release for the tag is created (published, notes from
-   the tag message) with the setup, its `.sig` and `latest.json`.
+   `scripts/sign.sh` signs it with the `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` secrets and
+   writes `latest.json`; then the GitHub release for the tag is created (published, notes from the tag message) with the
+   setup, its `.sig` and `latest.json`.
+
+Every pull request builds the setup and signs it with a throwaway key (`scripts/sign.sh --try`), so only the key itself
+and the publishing are new in a release.
 
 The app itself has nothing of Tauri any more. The signing tool, the key and the format of `latest.json` stay, because
 installed versions up to 0.1.4 update with Tauri's updater. They refuse a signature without the version in it, so

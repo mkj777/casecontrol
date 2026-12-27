@@ -54,3 +54,8 @@ jobs:
           name: CaseControl-setup
           path: target/release/CaseControl_*_x64-setup.exe
           if-no-files-found: error
+
+      # What only a release would do otherwise: its tools have to be there, too.
+      - name: Try the signing
+        shell: bash
+        run: bash scripts/sign.sh --try
