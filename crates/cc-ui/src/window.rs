@@ -144,6 +144,8 @@ pub struct Options {
     pub most: f32,
     /// Resource id of the icon.
     pub icon: u16,
+    /// Called each time the icon was added, on a thread that may wait.
+    pub icon_added: fn(),
     /// How often [`App::tick`] is called, also while the window is hidden. Windows may join it with other work.
     pub every: Duration,
 }
@@ -444,7 +446,7 @@ pub fn run<A: App + 'static>(
         SetCoalescableTimer(Some(hwnd), TICK, every, None, 60_000);
         host.act(hwnd);
         // after the window, because the taskbar takes its time to answer
-        let tray = Tray::add(hwnd, WM_TRAY, options.icon, options.title);
+        let tray = Tray::add(hwnd, WM_TRAY, options.icon, options.title, options.icon_added);
         host.with(|s| s.tray = Some(tray));
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).0 > 0 {

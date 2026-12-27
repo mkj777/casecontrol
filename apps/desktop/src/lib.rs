@@ -149,6 +149,7 @@ const WINDOW: window::Options = window::Options {
     width: 372.0,
     most: 880.0,
     icon: 1,
+    icon_added: world::show_icon,
     every: updater::CHECK_INTERVAL,
 };
 

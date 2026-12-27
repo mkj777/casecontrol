@@ -20,6 +20,7 @@ Families: `msi_mystic_light` (pass JRAINBOW1/2 LED counts as arguments if they d
 
 - [ ] Start: the panel opens next to the clock; `--hidden` starts in the notification area only. A click on the icon opens
       and closes it, a click beside it closes it, also with the taskbar on the second screen.
+- [ ] After a first installation the icon is on the taskbar, not behind the arrow. Hidden by the user, it stays hidden.
 - [ ] The list has all five devices in their colours; colour, effect and brightness for "Everything" reach all of them.
 - [ ] One device alone, and its single LEDs (click, drag, Ctrl-click): colours reach the hardware live.
 - [ ] A device's switch turns its light off and on again with the same colours; so does the one of "Everything".

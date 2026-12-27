@@ -481,6 +481,8 @@ What the app needs of a UI framework and nothing else; every module says in its 
   another program: that is a `Core::job`, a thread that does one thing, sends the result to the window and ends.
 - **Closing** hides the panel; the process stays in the notification area with its menu (Open, the profiles, Release
   devices, Quit) and does nothing until something happens. A click on the icon opens the panel again in about 11 ms.
+- **Icon** (`cc_system::taskbar`, ADR 0001 #51): Windows 11 hides new icons behind the arrow. The thread that adds the icon
+  then puts it on the taskbar, unless the user has chosen a place for it.
 - **Outside world** (`world.rs`): the folders, the account, the devices, the tasks, autostart entries, other programs and
   administrator rights are reached only through this module; a test refuses the direct way. In a build with the cargo
   feature `demo`, and in every test, all of it is the sample world of `cc-demo`: nothing real is read or changed,

@@ -16,13 +16,14 @@
 //!   which the signed-in instance asks the start-up instance to finish now.
 //! - [`identity`]: the current user's SID, the interactive user of a session, the profile path from `ProfileList`
 //!   and file owners.
+//! - [`taskbar`]: puts the app's icon on the taskbar as long as the user has not chosen a place for it (ADR 0001 #51).
 //! - [`acl`]: the path and ACL check for the start-up task's executable ([`check_exe_path`]), with the pure DACL
 //!   evaluation in [`acl::check_object`].
 //!
 //! What it deliberately does not do:
 //! - No `schtasks.exe`, no shell, no `std::process::Command`; no network except the one address [`http::get`] is given.
 //! - Never registers a task for SYSTEM, a service account, with highest privileges or with a stored password.
-//! - No registry writes; the registry is only read (`ProfileList`).
+//! - No registry writes except that one value for the icon; otherwise the registry is only read (`ProfileList`).
 //! - It does not decide policy (when to create or remove a task, what to do at session end): the desktop app and
 //!   the elevated helper in `cc-conflicts` do.
 //!
@@ -39,6 +40,7 @@ pub mod session_end;
 #[allow(unsafe_code)]
 mod sys;
 pub mod task;
+pub mod taskbar;
 
 pub use acl::check_exe_path;
 pub use identity::{

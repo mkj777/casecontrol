@@ -133,6 +133,19 @@ pub fn remove_run_entry(name: &str) -> Result<bool, String> {
     cc_conflicts::remove_own_run_entry(name)
 }
 
+/// Puts CaseControl's icon on the taskbar instead of behind the arrow, unless the user has chosen a place for it. Can
+/// take a few seconds; not for the window's thread.
+pub fn show_icon() {
+    if is_demo() {
+        return;
+    }
+    match cc_system::taskbar::show_own_icon() {
+        Ok(true) => tracing::info!("the icon is on the taskbar now"),
+        Ok(false) => {}
+        Err(err) => tracing::warn!(%err, "the icon cannot be put on the taskbar"),
+    }
+}
+
 /// Runs `actions` with administrator rights, behind one Windows permission prompt that `owner` brings to the front.
 pub fn run_as_admin(
     actions: &[PlannedAction],
@@ -174,7 +187,7 @@ mod tests {
     }
 
     /// What would reach the real folders, account, devices, tasks and programs without asking which world this is.
-    const DIRECT: [&str; 10] = [
+    const DIRECT: [&str; 11] = [
         "Paths::from_env",
         "current_user_sid",
         "all_backends",
@@ -183,6 +196,7 @@ mod tests {
         "WindowsOps",
         "Scanner::windows",
         "remove_own_run_entry",
+        "show_own_icon",
         "run_admin_batch",
         "run_elevated_helper",
     ];

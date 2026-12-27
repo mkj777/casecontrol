@@ -64,6 +64,7 @@ struct Icon {
     picture: isize,
     msg: u32,
     tip: &'static str,
+    added: fn(),
     /// False once the icon is to be gone. Held while the taskbar is asked for something.
     wanted: Mutex<bool>,
 }
@@ -80,8 +81,8 @@ pub(crate) fn load_icon(id: u16, px: i32) -> Result<HICON> {
 }
 
 impl Tray {
-    /// Shows the icon. Clicks on it arrive as `msg`.
-    pub(crate) fn add(hwnd: HWND, msg: u32, icon: u16, tip: &'static str) -> Self {
+    /// Shows the icon and calls `added` once it is there, on another thread. Clicks on it arrive as `msg`.
+    pub(crate) fn add(hwnd: HWND, msg: u32, icon: u16, tip: &'static str, added: fn()) -> Self {
         // SAFETY: a plain query.
         let px = unsafe { GetSystemMetricsForDpi(SM_CXSMICON, GetDpiForSystem()) };
         let tray = Self(Arc::new(Icon {
@@ -89,6 +90,7 @@ impl Tray {
             picture: load_icon(icon, px).unwrap_or_default().0 as isize,
             msg,
             tip,
+            added,
             wanted: Mutex::new(true),
         }));
         tray.again();
@@ -103,7 +105,12 @@ impl Tray {
             for pause in [0, 1, 2, 4, 8, 16] {
                 std::thread::sleep(Duration::from_secs(pause));
                 let wanted = icon.wanted.lock().unwrap_or_else(PoisonError::into_inner);
-                if !*wanted || icon.add() {
+                if !*wanted {
+                    return;
+                }
+                if icon.add() {
+                    drop(wanted);
+                    (icon.added)();
                     return;
                 }
             }
