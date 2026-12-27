@@ -9,6 +9,14 @@ updates:
     groups:
       cargo:
         patterns: ['*']
+    # accesskit_windows passes types of windows 0.62 to cc-ui, so windows can only go up together with it
+    ignore:
+      - dependency-name: windows
+        update-types: ['version-update:semver-major', 'version-update:semver-minor']
+      - dependency-name: windows-core
+        update-types: ['version-update:semver-major', 'version-update:semver-minor']
+      - dependency-name: windows-registry
+        update-types: ['version-update:semver-major', 'version-update:semver-minor']
 
   - package-ecosystem: npm
     directory: /apps/website
