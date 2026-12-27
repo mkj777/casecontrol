@@ -54,8 +54,8 @@ crossbeam-channel = "0.5"
 parking_lot = "0.12"
 
 # platform
-windows = "0.62"
-windows-core = "0.62"
+windows = "0.101"
+windows-core = "0.101"
 directories = "6"
 # screen readers; does nothing until one asks for the window's content
 accesskit = "0.25"
