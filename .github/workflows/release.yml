@@ -67,44 +67,35 @@ jobs:
         with:
           toolchain: stable
 
-      # Only signs. The app has nothing of Tauri any more, but its updates keep the key and the form of the signatures.
-      - uses: taiki-e/install-action@3a3daafd3b7f23b8f65d9f5ba2db203fb59b79e2 # v2.90.2
-        with:
-          tool: tauri-cli@2.12.4
-
       - name: Build the installer
         run: bash scripts/installer.sh
 
-      # Installed apps take only what this key signed, and only with the version in the signature.
-      - name: Sign it
-        env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: cargo tauri signer sign --app-version "${TAG#v}" "target/release/CaseControl_${TAG#v}_x64-setup.exe"
-
-      # The notes are the annotated tag's message (a one-liner for a lightweight tag). latest.json is what installed
-      # apps ask for. The release stays a draft until all three files are up.
-      - name: Publish
+      # The annotated tag's message (a one-liner for a lightweight tag).
+      - name: Read the notes
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          cd target/release
-          setup="CaseControl_${TAG#v}_x64-setup.exe"
           tag=$(gh api "repos/$REPO/git/ref/tags/$TAG" --jq '.object | select(.type == "tag") | .sha')
           if [ -n "$tag" ]; then
-            gh api "repos/$REPO/git/tags/$tag" --jq .message | sed '/-----BEGIN PGP SIGNATURE-----/,$d' > notes.md
+            gh api "repos/$REPO/git/tags/$tag" --jq .message | sed '/-----BEGIN PGP SIGNATURE-----/,$d'
           else
-            echo "CaseControl $TAG" > notes.md
-          fi
-          jq --null-input \
-            --arg version "${TAG#v}" \
-            --rawfile notes notes.md \
-            --arg date "$(date --utc +%Y-%m-%dT%H:%M:%SZ)" \
-            --rawfile signature "$setup.sig" \
-            --arg url "https://github.com/$REPO/releases/download/$TAG/$setup" \
-            '{signature: ($signature | gsub("\\s"; "")), url: $url} as $setup
-              | {version: $version, notes: ($notes | gsub("\r"; "") | sub("\\s+$"; "")), pub_date: $date,
-                 platforms: {"windows-x86_64": $setup, "windows-x86_64-nsis": $setup}}' > latest.json
+            echo "CaseControl $TAG"
+          fi > target/release/notes.md
+
+      # Installed apps take only what this key signed.
+      - name: Sign it
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: bash scripts/sign.sh "https://github.com/$REPO/releases/download/$TAG"
+
+      # The release stays a draft until all three files are up.
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd target/release
+          setup="CaseControl_${TAG#v}_x64-setup.exe"
           gh release create "$TAG" --repo "$REPO" --verify-tag --title "CaseControl $TAG" --notes-file notes.md \
             "$setup" "$setup.sig" latest.json
