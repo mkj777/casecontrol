@@ -572,7 +572,7 @@ impl Programs {
                 app.act(self, move |state| commands::set_autostart(state, &entry, on));
             }
         }
-        if finding.severity == Severity::High
+        if (finding.severity == Severity::High || finding.class == Class::Suite)
             && let Some(on) = w::switch(ui, "Warn about it", "", !f.dont_ask, false)
         {
             app.warn_about(finding.entry_id.clone(), on);

@@ -44,7 +44,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetDoubleClickTime, GetFocus, GetKeyState, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT,
     TrackMouseEvent, VIRTUAL_KEY, VK_APPS, VK_BACK, VK_BROWSER_BACK, VK_BROWSER_FORWARD, VK_CONTROL,
     VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_F10, VK_HOME, VK_LBUTTON, VK_LEFT, VK_MENU, VK_NEXT, VK_PRIOR,
-    VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
+    VK_RBUTTON, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CREATESTRUCTW, CS_DROPSHADOW, CS_OWNDC, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
@@ -1132,7 +1132,8 @@ fn message(host: &Host, hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> Option<LR
         }
         // ---- mouse
         WM_MOUSEMOVE => {
-            pointer(host, lx, ly, held(VK_LBUTTON));
+            // a right button that is held has not been let go either
+            pointer(host, lx, ly, held(VK_LBUTTON) || held(VK_RBUTTON));
             done
         }
         WM_MOUSELEAVE => {

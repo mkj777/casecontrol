@@ -1249,6 +1249,14 @@ impl Ui {
     }
 
     fn down(&mut self, button: Button, mods: Mods, clicks: u32) {
+        // a second button does not take a running drag away, which would then never end
+        if button == Button::Right
+            && self.press.is_some_and(|p| {
+                p.button == Button::Left && self.node(p.id).is_some_and(|n| n.style.has(flag::DRAG))
+            })
+        {
+            return;
+        }
         self.ring = false;
         self.marked = None;
         // a press outside closes what is open; on its own button that is all it does

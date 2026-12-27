@@ -690,7 +690,8 @@ through Windows' own HTTPS stack; `cargo-deny` bans every HTTP client crate and 
 compatible with the project's GPL-2.0-or-later).
 
 `unsafe` is denied in the whole workspace and allowed only in the modules that talk to Windows or a driver: in `cc-hid`
-(hot-plug and power notifications, named mutex), in `cc-nvapi`, in the `sys` module of `cc-conflicts` (Toolhelp, service
-control manager, process termination, ShellExecuteEx), in the `sys` module of `cc-system` (Task Scheduler COM, the
-cross-session mutex, token / WTS / account and file security queries, the message between two instances, WinHTTP) and in
-`cc-ui` in `window`, `spot`, `tray`, `text` and `clipboard`; each block carries a `// SAFETY:` comment.
+(the HID calls in `backend`, hot-plug and power notifications, named mutex), in `cc-nvapi`, in the `sys` module of
+`cc-conflicts` (Toolhelp, service control manager, process termination, ShellExecuteEx), in the `sys` module of
+`cc-system` (Task Scheduler COM, the cross-session mutex, token / WTS / account and file security queries, the message
+between two instances, WinHTTP) and in `cc-ui` in `window`, `spot`, `tray`, `text` and `clipboard`; each block carries a
+`// SAFETY:` comment.

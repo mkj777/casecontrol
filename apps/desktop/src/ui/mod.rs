@@ -416,14 +416,18 @@ impl window::App for App {
                 Box::new(move |state| tiles::switch_to(state, &name))
             }
         };
+        // releasing can be undone, another profile cannot
+        let profile = id != RELEASE;
         self.core.job(
             "cc-tray",
             move |core| run(&core.state),
-            |app, done| {
+            move |app, done| {
                 if let Err(err) = done {
                     tracing::warn!(%err, "a choice in the icon's menu failed");
                 }
-                app.forget_changes();
+                if profile {
+                    app.forget_changes();
+                }
                 app.read_devices();
                 app.read_profiles();
             },

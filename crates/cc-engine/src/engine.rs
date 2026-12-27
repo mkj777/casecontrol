@@ -372,8 +372,30 @@ impl State {
             return;
         }
         let fallback = self.fallback(id);
+        if let Some(slot) = self.devices.get_mut(id)
+            && slot.want.is_none()
+            && slot.take_over(&fallback)
+        {
+            self.keep_step(id);
+        }
+    }
+
+    /// Puts the effect device `id` was just taken over with in step with a device that already shows it.
+    fn keep_step(&mut self, id: &DeviceId) {
+        let Some(own) = self.devices.get(id).and_then(Slot::play) else {
+            return;
+        };
+        let twin = (self.devices.iter())
+            .filter(|(other, _)| *other != id)
+            .filter_map(|(_, slot)| slot.play())
+            .find(|p| p.effect() == own.effect());
+        let Some(twin) = twin else {
+            return;
+        };
+        let mut play = Play::clone(own);
+        play.follow(twin, Instant::now());
         if let Some(slot) = self.devices.get_mut(id) {
-            slot.take_over(&fallback);
+            slot.want = Some(Want::Effect(Arc::new(play)));
         }
     }
 
@@ -392,6 +414,7 @@ impl State {
                 && slot.take_over(&fallback)
             {
                 debug!(%id, "device taken over");
+                self.keep_step(&id);
                 taken.push(id);
             }
         }
