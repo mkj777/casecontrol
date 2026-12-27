@@ -4,6 +4,8 @@ export const SITE = 'https://casecontrol.maximiliankielholz.de/'
 export const SOURCE = 'https://github.com/mkj777/CaseControl'
 /** The newest release, whatever its version is. */
 export const DOWNLOAD = `${SOURCE}/releases/latest`
+/** The form for an issue about a device: .github/ISSUE_TEMPLATE/device.yml. */
+export const REPORT_DEVICE = `${SOURCE}/issues/new?template=device.yml`
 export const LICENCE = `${SOURCE}/blob/main/LICENSE`
 export const AUTHOR = 'Maximilian Kielholz'
 export const AUTHOR_SITE = 'https://www.maximiliankielholz.de/'
@@ -48,6 +50,11 @@ export const QUESTIONS = [
     question: 'Is CaseControl free?',
     answer:
       'Yes. It is open source under the GNU General Public License, version 2 or later. There is no paid version and no account.',
+  },
+  {
+    question: 'Does it work with my RGB hardware?',
+    answer:
+      'It was tested on five devices, and its drivers know more MSI mainboards and GeForce RTX cards that nobody has tried yet. If you have one of those or something else, open an issue on GitHub: that is how more devices get tested and connected.',
   },
   {
     question: 'What does it change on my PC?',

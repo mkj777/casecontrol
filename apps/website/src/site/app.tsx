@@ -1,19 +1,11 @@
 import { useEffect, useState } from 'react'
 import type { DeviceId } from '../lighting/domain/devices'
 import { useLightColours } from '../lighting/ui/light'
-import { AUTHOR, AUTHOR_SITE, DOWNLOAD, LICENCE, SOURCE } from '../product/domain/facts'
+import { AUTHOR, AUTHOR_SITE, LICENCE, SOURCE } from '../product/domain/facts'
 import { Devices, Effects, Facts, GetIt, Hero, HomeAssistant, Questions } from '../product/ui/sections'
 import { Backdrop } from '../showroom/ui/backdrop'
 import { Dock } from './dock'
-import { Logo } from './icons'
-
-const PARTS = [
-  ['#effects', 'Effects'],
-  ['#devices', 'Devices'],
-  ['#app', 'The app'],
-  ['#home-assistant', 'Home Assistant'],
-  ['#questions', 'Questions'],
-] as const
+import { Header } from './header'
 
 export function App() {
   const [close, setClose] = useState<DeviceId | null>(null)
@@ -29,24 +21,7 @@ export function App() {
       >
         Skip to content
       </a>
-      <header className="fixed inset-x-0 top-0 z-10 bg-black">
-        <div className="flex h-16 items-center gap-8 px-5 sm:px-8">
-          <a href="#main" className="display mr-auto flex items-center gap-3 rounded-md text-xl">
-            <Logo size={34} />
-            CaseControl
-          </a>
-          <nav aria-label="Parts of this page" className="hidden gap-7 lg:flex">
-            {PARTS.map(([to, name]) => (
-              <a key={to} href={to} className="rounded-sm text-muted hover:text-text">
-                {name}
-              </a>
-            ))}
-          </nav>
-          <a href={DOWNLOAD} className="rounded-lg bg-text px-4 py-1.5 font-bold text-black hover:bg-white">
-            Download
-          </a>
-        </div>
-      </header>
+      <Header />
       <Backdrop close={close} />
       <main id="main" tabIndex={-1} className="outline-none">
         <Hero />

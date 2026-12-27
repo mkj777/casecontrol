@@ -99,10 +99,15 @@ const EFFECT_SHAPES: Record<EffectKind, ReactNode> = {
     </>
   ),
   ocean: (
-    <>
-      <path className="lamp-a swell" d="M-8 20c4-6 8-6 12 0s8 6 12 0 8-6 12 0 8 6 12 0 8-6 12 0" />
-      <path className="lamp-b swell late" d="M-8 31c4-6 8-6 12 0s8 6 12 0 8-6 12 0 8 6 12 0 8-6 12 0" />
-    </>
+    // the waves pass behind a window, so that they never leave the place of the icon
+    <svg x="5" width="38" height="48" viewBox="5 0 38 48" overflow="hidden">
+      <title>Ocean</title>
+      <path className="lamp-a swell" d="M-8 20c4-6 8-6 12 0s8 6 12 0 8-6 12 0 8 6 12 0 8-6 12 0 8 6 12 0 8-6 12 0" />
+      <path
+        className="lamp-b swell late"
+        d="M-8 31c4-6 8-6 12 0s8 6 12 0 8-6 12 0 8 6 12 0 8-6 12 0 8 6 12 0 8-6 12 0"
+      />
+    </svg>
   ),
   twinkle: (
     <>

@@ -134,6 +134,29 @@ body {
   }
 }
 
+/* away while the page shows a download button of its own; back for the keyboard, and always there without JavaScript */
+.site-header {
+  transition: translate 0.25s ease-out;
+}
+.site-header[data-away]:not(:focus-within) {
+  translate: 0 -101%;
+}
+@media (prefers-reduced-motion: reduce) {
+  .site-header {
+    transition: none;
+  }
+}
+@media (scripting: none) {
+  .site-header[data-away] {
+    translate: none;
+  }
+}
+
+/* the bar is away there */
+#download {
+  scroll-margin-top: -4rem;
+}
+
 /* what stands on the desk must stay readable */
 .shade {
   background: linear-gradient(90deg, #000c 30%, transparent 62%);

@@ -1,3 +1,5 @@
+import { existsSync } from 'node:fs'
+import { join } from 'node:path'
 import { expect, test } from '@playwright/test'
 
 const DOWNLOAD = 'https://github.com/mkj777/CaseControl/releases/latest'
@@ -58,6 +60,25 @@ test('the first screen says what it is and leads to the download (US-001, FR-2)'
     if (!(await link.getAttribute('href'))?.startsWith('#')) await expect(link).toHaveAttribute('href', DOWNLOAD)
 })
 
+test('never two download buttons on one screen: the bar comes after the first one (FR-2)', async ({ page }) => {
+  await page.goto('/')
+  await expect(page.locator('html')).toHaveAttribute('data-ready', '')
+  const bar = page.getByRole('banner')
+  const inBar = bar.getByRole('link', { name: 'Download' })
+  const inPage = page.locator('main').getByRole('link', { name: 'Download for Windows' })
+  await expect(inPage.first()).toBeInViewport()
+  await expect(bar).not.toBeInViewport()
+  await page.locator('#devices').evaluate((e) => e.scrollIntoView({ behavior: 'instant' }))
+  await expect(inBar).toBeInViewport({ ratio: 1 })
+  await expect(inPage.first()).not.toBeInViewport()
+  await page.locator('#download').evaluate((e) => e.scrollIntoView({ behavior: 'instant' }))
+  await expect(inPage.last()).toBeInViewport()
+  await expect(bar).not.toBeInViewport()
+  await page.evaluate(() => scrollTo({ top: 0, behavior: 'instant' }))
+  await expect(inPage.first()).toBeInViewport()
+  await expect(bar).not.toBeInViewport()
+})
+
 test('the footer leads to source, licence, imprint and privacy notice (FR-8)', async ({ page }) => {
   await page.goto('/')
   const footer = page.getByRole('contentinfo')
@@ -79,6 +100,19 @@ test('pictures have a text and a size (FR-9)', async ({ page }) => {
     expect(Number(await img.getAttribute('width'))).toBeGreaterThan(0)
     expect(Number(await img.getAttribute('height'))).toBeGreaterThan(0)
   }
+})
+
+test('owners of other hardware are asked to report it (FR-4)', async ({ page }) => {
+  await page.goto('/')
+  const devices = page.locator('#devices')
+  await expect(devices.getByRole('heading', { level: 2 })).toHaveText(/tested on/i)
+  await expect(devices).toContainText(/not limited to them/i)
+  await expect(devices.getByRole('link', { name: 'Report your device' })).toHaveAttribute(
+    'href',
+    'https://github.com/mkj777/CaseControl/issues/new?template=device.yml',
+  )
+  // the form the link names is there
+  expect(existsSync(join(import.meta.dirname, '../../../../.github/ISSUE_TEMPLATE/device.yml'))).toBe(true)
 })
 
 test('every link inside the page has a target', async ({ page }) => {

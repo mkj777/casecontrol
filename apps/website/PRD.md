@@ -68,10 +68,13 @@ Content (it is in the delivered HTML, also without JavaScript):
 
 - **FR-1** There is exactly one `h1`. It has the brand and says what CaseControl is.
 - **FR-2** The first screen has a link "Download for Windows" to `https://github.com/mkj777/CaseControl/releases/latest`
-  and names Windows 11.
+  and names Windows 11. There is never a second download button on the same screen: the bar at the top appears when the
+  one of the first screen has been scrolled past, and leaves when the one at the end comes into view.
 - **FR-3** All twelve effects are listed by the names of the app.
 - **FR-4** The five tested devices are listed: MSI MAG B650 TOMAHAWK WIFI, Wooting 60HE (ARM), Logitech G560, Logitech PRO
-  Wireless, NVIDIA GeForce RTX 5080 Founders Edition.
+  Wireless, NVIDIA GeForce RTX 5080 Founders Edition. The page says that these are the ones it was tested on, not the only
+  ones it is meant for, what else the drivers know, and asks owners of other RGB hardware to report it: a button leads to
+  the form for a new issue about a device (`.github/ISSUE_TEMPLATE/device.yml`).
 - **FR-5** The page says: no ads, no telemetry, no kernel driver, no administrator rights.
 - **FR-6** The page explains Home Assistant in three steps and says that it is off by default.
 - **FR-7** The page answers the common questions, visible or in native `details`.

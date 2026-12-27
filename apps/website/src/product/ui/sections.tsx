@@ -4,7 +4,7 @@ import { Brand } from '../../lighting/ui/brand'
 import { EffectList } from '../../lighting/ui/effect-list'
 import { DeviceIcon, DownloadIcon, HomeIcon, KeepOutIcon, PlugsIcon, SmallIcon, StillIcon } from '../../site/icons'
 import { useSeen } from '../../site/seen'
-import { DOWNLOAD, HOME_ASSISTANT_STEPS, QUESTIONS, SOURCE, TESTED_DEVICES } from '../domain/facts'
+import { DOWNLOAD, HOME_ASSISTANT_STEPS, QUESTIONS, REPORT_DEVICE, SOURCE, TESTED_DEVICES } from '../domain/facts'
 
 const WIDTH = 'mx-auto w-full max-w-[84rem] px-5 sm:px-8'
 
@@ -12,6 +12,7 @@ function Download({ dark = true }: { dark?: boolean }) {
   return (
     <a
       href={DOWNLOAD}
+      data-download=""
       className={`inline-flex h-13 items-center gap-2.5 rounded-xl px-6 text-lg font-bold ${dark ? 'bg-text text-black hover:bg-white' : 'bg-ink text-white hover:bg-black'}`}
     >
       <DownloadIcon />
@@ -25,7 +26,7 @@ export function Hero() {
     <section data-station="hero" className="relative h-svh min-h-[38rem]">
       <div className="shade-corner absolute bottom-0 left-0 z-2 h-[30rem] w-[34rem] max-w-full translate-z-0" />
       <h1 className="absolute inset-0">
-        <Brand className="relative z-1 px-3 pt-19 sm:px-6" />
+        <Brand className="relative z-1 px-3 pt-5 sm:px-6 sm:pt-8" />
         <span className="display absolute bottom-58 left-5 z-3 block max-w-[21rem] text-[1.7rem] sm:left-8 lg:bottom-54 lg:text-[2.1rem]">
           RGB lighting for your PC, set from one small panel
         </span>
@@ -67,9 +68,10 @@ export function Devices({ onLook }: { onLook: (id: DeviceId | null) => void }) {
     <section id="devices" data-station="devices" className="relative z-3 pt-[38svh] lg:pt-0">
       <div className={`${WIDTH} shade-left min-h-svh py-20 lg:py-28`}>
         <div className="lg:ml-[52%]">
-          <h2 className="display text-4xl sm:text-5xl">Made for these five devices</h2>
+          <h2 className="display text-4xl sm:text-5xl">Tested on these five devices</h2>
           <p className="mt-5 mb-8 max-w-[34rem] text-lg">
-            CaseControl was built and tested with them. Point at one, or tap it, to see its light on the desk.
+            They stand on the desk CaseControl was built at, so they are known to work. It is not limited to them. Point
+            at one, or tap it, to see its light.
           </p>
           <ul className="flex flex-col gap-1">
             {TESTED_DEVICES.map((d) => (
@@ -100,15 +102,25 @@ export function Devices({ onLook }: { onLook: (id: DeviceId | null) => void }) {
               </li>
             ))}
           </ul>
-          <h3 className="display mt-10 text-xl">You have something else?</h3>
-          <p className="mt-2 max-w-[36rem] text-muted">
+          <h3 className="display mt-10 text-2xl">You have something else? Help to test it</h3>
+          <p className="mt-3 max-w-[36rem]">
             The drivers come from{' '}
             <a className="text-text underline underline-offset-4" href="https://openrgb.org">
               OpenRGB
             </a>{' '}
             and also know more MSI boards with Mystic Light and more GeForce RTX cards. Nobody has tried those with
-            CaseControl yet. Memory, coolers and devices of other brands do not work.
+            CaseControl yet: maybe you are the first.
           </p>
+          <p className="mt-3 max-w-[36rem]">
+            Memory, coolers and other brands need a driver first. Open an issue for any RGB controller you have, whether
+            it works or not. Every report and every test helps to connect more of them.
+          </p>
+          <a
+            href={REPORT_DEVICE}
+            className="mt-6 inline-flex h-12 items-center rounded-xl border border-border-strong bg-bg px-5 font-bold hover:bg-hover"
+          >
+            Report your device
+          </a>
         </div>
       </div>
     </section>

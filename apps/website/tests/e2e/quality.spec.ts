@@ -73,3 +73,33 @@ test('what the page needs first is small (NFR-8, FR-20)', async ({ page }) => {
   expect(first.reduce((a, b) => a + b, 0)).toBeLessThanOrEqual(170 * 1024)
   await expect(page.locator('script[src*="desk"], link[rel="modulepreload"][href*="desk"]')).toHaveCount(0)
 })
+
+test('the icons of the effects stay in their place while they move', async ({ page }) => {
+  await ready(page)
+  await page.locator('#effects').scrollIntoViewIfNeeded()
+  const outside = await page.locator('#effects [role=radio] svg.icon').evaluateAll((icons) =>
+    icons.flatMap((icon) => {
+      const place = icon.getBoundingClientRect()
+      const wrong = new Set<string>()
+      const moves = icon.getAnimations({ subtree: true })
+      for (const m of moves) m.pause()
+      for (let at = 0; at <= 1; at += 0.05) {
+        for (const m of moves) m.currentTime = at * Number(m.effect?.getTiming().duration ?? 0)
+        for (const shape of icon.querySelectorAll('path, circle')) {
+          let { left, right } = shape.getBoundingClientRect()
+          // what a frame inside the icon cuts off cannot be seen
+          const frame = shape.closest('svg')
+          const scale = (icon as SVGSVGElement).getScreenCTM()
+          if (frame && scale && frame !== icon && getComputedStyle(frame).overflowX === 'hidden') {
+            const from = scale.e + scale.a * frame.x.baseVal.value
+            left = Math.max(left, from)
+            right = Math.min(right, from + scale.a * frame.width.baseVal.value)
+          }
+          if (left < place.left - 1 || right > place.right + 1) wrong.add(icon.classList.value)
+        }
+      }
+      return [...wrong]
+    }),
+  )
+  expect(outside).toEqual([])
+})

@@ -18,14 +18,14 @@ export const STATIONS = ['hero', 'effects', 'devices', 'download'] as const
 export type StationName = (typeof STATIONS)[number]
 
 const WIDE: Record<StationName, Station> = {
-  hero: { target: [0, 1.75, 0.9], round: -0.3, up: 0.2, fits: [5.6, 6], frame: [0.5, 0.62, 0.5, 0.72] },
+  hero: { target: [0, 1.75, 0.9], round: -0.3, up: 0.2, fits: [5.6, 6], frame: [0.5, 0.585, 0.54, 0.79] },
   effects: { target: [0.55, 2.5, -0.6], round: 0.42, up: 0.1, fits: [4.6, 5.2], frame: [0.76, 0.53, 0.46, 0.86] },
   devices: { target: [0, 1.6, 0.9], round: 0.1, up: 0.42, fits: [9.6, 6.2], frame: [0.27, 0.53, 0.52, 0.7] },
   download: { target: [0.3, 1.75, 0.9], round: -0.42, up: 0.1, fits: [6.6, 6], frame: [0.7, 0.54, 0.56, 0.82] },
 }
 
 const TALL: Record<StationName, Station> = {
-  hero: { target: [0, 2, 0.6], round: -0.3, up: 0.2, fits: [5, 6.2], frame: [0.5, 0.435, 0.94, 0.4] },
+  hero: { target: [0, 2, 0.6], round: -0.3, up: 0.2, fits: [5, 6.2], frame: [0.5, 0.39, 0.98, 0.42] },
   effects: { target: [0.4, 2.5, -0.6], round: 0.42, up: 0.1, fits: [4.6, 5.2], frame: [0.5, 0.26, 0.9, 0.36] },
   devices: { target: [0, 1.6, 0.9], round: 0.1, up: 0.42, fits: [9.4, 6.2], frame: [0.5, 0.28, 0.96, 0.34] },
   download: { target: [0, 1.9, 0.9], round: 0.3, up: 0.1, fits: [5.4, 6.2], frame: [0.5, 0.73, 1, 0.42] },
