@@ -223,6 +223,8 @@ pub enum Role {
     Status,
     Switch,
     TextField,
+    /// A text field whose text is not told.
+    PasswordField,
 }
 
 /// What a screen reader is told about a box.

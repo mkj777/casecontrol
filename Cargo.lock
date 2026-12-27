@@ -63,6 +63,7 @@ dependencies = [
  "cc-demo",
  "cc-drivers",
  "cc-engine",
+ "cc-mqtt",
  "cc-system",
  "cc-ui",
  "embed-resource",
@@ -167,6 +168,13 @@ dependencies = [
  "thiserror",
  "tracing",
  "windows",
+]
+
+[[package]]
+name = "cc-mqtt"
+version = "0.2.0"
+dependencies = [
+ "thiserror",
 ]
 
 [[package]]

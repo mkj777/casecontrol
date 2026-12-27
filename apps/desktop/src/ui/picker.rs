@@ -220,6 +220,7 @@ pub fn hex(ui: &mut Ui, colors: &[Rgb], disabled: bool) -> Option<Rgb> {
         small: true,
         max: 7,
         invalid: false,
+        secret: false,
         disabled,
     };
     ui.text_field(id, &mut text, look);

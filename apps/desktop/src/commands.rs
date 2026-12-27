@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use cc_config::Profile;
+use cc_config::{HomeAssistant, Profile};
 use cc_core::{DeviceId, Effect, ModeState, Rgb};
 use cc_engine::{
     ApplyReport, DetectFailure, DeviceView, EngineHandle, LightingView, ReleaseReport, Snapshot,
@@ -486,6 +486,14 @@ pub fn set_settings(state: &AppState, patch: &SettingsPatch) -> Result<(), Strin
         }
     }
     Ok(())
+}
+
+/// Saves how to connect to Home Assistant (ADR 0001 #53). Writes a file.
+pub fn set_home_assistant(state: &AppState, to: HomeAssistant) -> Result<(), String> {
+    state.update_settings(|s| {
+        s.home_assistant = to;
+        Ok(())
+    })
 }
 
 /// Shown when "Apply colours before sign-in" is switched in a build that is not installed.

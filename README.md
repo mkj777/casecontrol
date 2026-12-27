@@ -5,7 +5,7 @@ for the same devices, and coexists with FanControl. It lives next to the clock: 
 with everything in it. One small Rust program with its own Win32 interface: it is on screen at once, and while nothing
 happens it uses nothing. Twelve effects, the same on every device, run over all of them together or on each alone.
 No ads, no telemetry, no kernel driver, no admin rights; the only
-network access is the signed auto-update from GitHub releases.
+network access is the signed auto-update from GitHub releases and, if you switch it on, your own Home Assistant.
 
 `docs/architecture.md` describes how it works, `docs/decisions/0001-project-decisions.md` what was decided and why, and
 `docs/design-system.md` how it looks. Research behind the design is in `docs/research/`. `docs/build-plan.md` and
@@ -23,11 +23,21 @@ network access is the signed auto-update from GitHub releases.
 | `crates/cc-system` | Windows glue: tasks, end of the session, one instance, device lock, accounts, HTTPS |
 | `crates/cc-config` | settings and profiles |
 | `crates/cc-engine` | runtime: detection, device threads, frame scheduler |
+| `crates/cc-mqtt` | small MQTT client for the connection to Home Assistant |
 | `crates/cc-ui` | the interface toolkit: window, layout, drawing, text, controls |
 | `crates/cc-demo` | sample devices, profiles and programs, for trying the app without touching anything real |
 | `apps/desktop` | the app and its installer |
 | `scripts` | the checks, the installer and its signature, trying the app |
 | `reference/openrgb` | GPLv2 sources copied for protocol reference |
+
+## Home Assistant
+
+Every device can be a lamp in Home Assistant, with colour, brightness and the twelve effects. It needs an MQTT broker (such
+as Mosquitto) and Home Assistant's MQTT integration. Then switch on "Home Assistant" in CaseControl's settings and enter
+the broker's address, user and password. The lamps appear by themselves; while CaseControl is not running they are
+unavailable. The connection is not encrypted, so only brokers in your own network are accepted. The password is stored readable in
+your own settings file, so use a user that is only for CaseControl. That user needs to write `homeassistant/device/+/config`
+and to read and write `casecontrol/#`.
 
 ## Build and check
 

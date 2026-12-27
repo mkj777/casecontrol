@@ -71,6 +71,9 @@ pub struct Settings {
     /// value that is not a boolean loads as the default.
     #[serde(deserialize_with = "lenient_false", skip_serializing_if = "is_false")]
     pub apply_before_sign_in: bool,
+    /// The connection to Home Assistant (ADR 0001 #53). Written only when something about it was set.
+    #[serde(skip_serializing_if = "HomeAssistant::is_unset")]
+    pub home_assistant: HomeAssistant,
     /// Unknown top-level keys, preserved across a load/save cycle.
     #[serde(flatten)]
     pub extra: toml::Table,
@@ -91,8 +94,52 @@ impl Default for Settings {
             keep_colors_on_sign_out: true,
             save_to_devices: false,
             apply_before_sign_in: false,
+            home_assistant: HomeAssistant::default(),
             extra: toml::Table::new(),
         }
+    }
+}
+
+/// The connection to Home Assistant through an MQTT broker in the local network (ADR 0001 #53).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HomeAssistant {
+    /// Connect at all. Off by default.
+    pub enabled: bool,
+    /// The broker: `host` or `host:port`.
+    pub address: String,
+    /// User at the broker; empty for none.
+    pub user: String,
+    /// Its password. As readable as the rest of the file, which only the user's account can open.
+    pub password: Secret,
+    /// Unknown keys of the table.
+    #[serde(flatten)]
+    pub extra: toml::Table,
+}
+
+impl HomeAssistant {
+    fn is_unset(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// A text that never gets into a log.
+#[derive(Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct Secret(pub String);
+
+impl<'de> Deserialize<'de> for Secret {
+    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> std::result::Result<Self, D::Error> {
+        // the usual error quotes the value
+        String::deserialize(from)
+            .map(Self)
+            .map_err(|_| serde::de::Error::custom("a password has to be a text"))
+    }
+}
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(if self.0.is_empty() { "none" } else { "***" })
     }
 }
 
@@ -233,9 +280,13 @@ impl Settings {
     }
 
     /// Parses settings from TOML text. The frame rate is clamped; unknown keys land in `extra`, retired keys of
-    /// earlier versions are dropped.
-    pub fn from_toml(text: &str) -> std::result::Result<Self, toml::de::Error> {
-        let mut settings: Self = toml::from_str(text)?;
+    /// earlier versions are dropped. The error is for the log: it names the line but does not quote it, as the
+    /// parser's own would, because a password may stand there.
+    pub fn from_toml(text: &str) -> std::result::Result<Self, String> {
+        let mut settings: Self = toml::from_str(text).map_err(|err: toml::de::Error| {
+            let before = err.span().and_then(|s| text.get(..s.start)).unwrap_or_default();
+            format!("line {}: {}", before.matches('\n').count() + 1, err.message())
+        })?;
         for key in RETIRED_KEYS {
             settings.extra.remove(*key);
         }
@@ -770,6 +821,25 @@ brightness = -4
             "{text}"
         );
         assert_eq!(Settings::load(&paths).expect("reload"), s);
+    }
+
+    #[test]
+    fn the_password_is_saved_but_never_printed() {
+        let (_tmp, paths) = temp_paths();
+        let mut s = Settings::default();
+        assert!(!s.to_toml().expect("toml").contains("home_assistant"));
+        s.home_assistant.password = Secret("hunter2".into());
+        s.save(&paths).expect("save");
+        assert_eq!(Settings::load(&paths).expect("load"), s);
+        assert!(!format!("{s:?}").contains("hunter2"));
+        for broken in [
+            "password = \"hunter2",
+            "password = [\"hunter2\"]",
+            "password = \"hunter2\" x",
+        ] {
+            let err = Settings::from_toml(&format!("[home_assistant]\n{broken}\n")).expect_err(broken);
+            assert!(err.starts_with("line ") && !err.contains("hunter2"), "{err}");
+        }
     }
 
     #[test]

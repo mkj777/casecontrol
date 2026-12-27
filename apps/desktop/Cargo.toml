@@ -23,6 +23,7 @@ cc-conflicts = { workspace = true }
 cc-system = { workspace = true }
 cc-drivers = { workspace = true }
 cc-engine = { workspace = true }
+cc-mqtt = { workspace = true }
 cc-ui = { workspace = true }
 cc-demo = { workspace = true, optional = true }
 minisign-verify = { workspace = true }

@@ -313,6 +313,7 @@ mod tests {
                         small: false,
                         max: 8,
                         invalid: false,
+                        secret: false,
                         disabled: false,
                     };
                     ui.text_field(field, &mut self.name, look);
@@ -620,6 +621,7 @@ mod tests {
             small: false,
             max: 60,
             invalid: false,
+            secret: false,
             disabled: false,
         };
         let page = move |ui: &mut Ui| {
@@ -872,6 +874,7 @@ mod tests {
                     small: true,
                     max: 8,
                     invalid: false,
+                    secret: false,
                     disabled: false,
                 };
                 ui.text_field(ui.id("Name"), &mut self.text, look);

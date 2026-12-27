@@ -223,7 +223,7 @@ impl Tree<'_> {
         let mut beside = false;
         match n.access.as_ref().map(|a| a.role) {
             Some(Role::Slider) if n.style.has(flag::DRAG) => node.add_action(Action::SetValue),
-            Some(Role::TextField) => {
+            Some(Role::TextField | Role::PasswordField) => {
                 if n.style.has(flag::EDIT) {
                     node.add_action(Action::SetValue);
                 }
@@ -348,13 +348,14 @@ fn told(a: &Access) -> Node {
         Role::Status => Kind::Status,
         Role::Switch => Kind::Switch,
         Role::TextField => Kind::TextInput,
+        Role::PasswordField => Kind::PasswordInput,
     });
     if !a.name.is_empty() {
         node.set_label(a.name.as_str());
     }
     if let Some(v) = &a.value {
         match a.role {
-            Role::Select | Role::Slider | Role::TextField => node.set_value(v.as_str()),
+            Role::Select | Role::Slider | Role::TextField | Role::PasswordField => node.set_value(v.as_str()),
             _ => node.set_description(v.as_str()),
         }
     }
@@ -430,6 +431,7 @@ mod tests {
                     small: false,
                     max: 64,
                     invalid: false,
+                    secret: false,
                     disabled: false,
                 };
                 ui.text_field(id, &mut name, look);

@@ -24,6 +24,15 @@ fn text_of(units: &[u16]) -> String {
     String::from_utf16_lossy(units)
 }
 
+/// What a field shows of its text: for a secret one a dot per unit, so that positions stay the same.
+fn visible(text: &str, secret: bool) -> String {
+    if secret {
+        "•".repeat(text.encode_utf16().count())
+    } else {
+        text.to_owned()
+    }
+}
+
 /// What kind of character a unit belongs to: words are runs of the same kind.
 fn kind(unit: u16) -> u8 {
     match char::from_u32(u32::from(unit)) {
@@ -218,6 +227,8 @@ pub struct FieldLook<'a> {
     pub small: bool,
     /// Longest text in characters.
     pub max: usize,
+    /// A password: shows dots, tells screen readers no text, and nothing can be copied out of it.
+    pub secret: bool,
     /// The value is not acceptable.
     pub invalid: bool,
     /// Cannot be used now.
@@ -247,7 +258,9 @@ impl Ui {
             text.clone_from(&e.text);
             let (from, to, since) = (e.from, e.to, e.since);
             shift = e.shift;
-            let p = self.fonts.paragraph(text, look.font, Wrap::No, 0.0);
+            let p = self
+                .fonts
+                .paragraph(&visible(text, look.secret), look.font, Wrap::No, 0.0);
             let caret = p.caret(to).0;
             // the caret stays in view
             shift = shift
@@ -305,17 +318,23 @@ impl Ui {
         if !look.disabled {
             style = style.edit();
         }
-        let access = Access::new(Role::TextField, look.name)
-            .value(text.as_str())
+        let seen = visible(text, look.secret);
+        let role = if look.secret {
+            Role::PasswordField
+        } else {
+            Role::TextField
+        };
+        let access = Access::new(role, look.name)
+            .value(seen.as_str())
             .disabled(look.disabled);
         let (value, color) = if text.is_empty() {
             (look.placeholder, theme::TEXT_FAINT)
         } else if look.disabled {
-            (text.as_str(), theme::TEXT_DISABLED)
+            (seen.as_str(), theme::TEXT_DISABLED)
         } else if look.small && !focused {
-            (text.as_str(), theme::TEXT_MUTED)
+            (seen.as_str(), theme::TEXT_MUTED)
         } else {
-            (text.as_str(), theme::TEXT)
+            (seen.as_str(), theme::TEXT)
         };
         self.told(id, style, access, |ui| {
             let view = Style::row()
@@ -341,6 +360,7 @@ impl Ui {
         let typed = self.typed(id);
         let key = self.key(id, |k, m| match k {
             Key::Left | Key::Right | Key::Home | Key::End | Key::Backspace | Key::Delete => true,
+            Key::Letter('c' | 'x') if look.secret => false,
             Key::Letter(c) => m.ctrl && "acxyz".contains(c),
             _ => false,
         });
@@ -352,10 +372,12 @@ impl Ui {
         };
         e.since = self.now();
         if let Some(d) = drag {
-            let p = self.fonts.paragraph(&e.text, look.font, Wrap::No, 0.0);
+            let p = self
+                .fonts
+                .paragraph(&visible(&e.text, look.secret), look.font, Wrap::No, 0.0);
             let at = p.position((d.x - pad).clamp(-1.0, inner_w + 1.0) + e.shift, 1.0);
             match (d.phase, d.clicks) {
-                (Phase::Start, 2) => (e.from, e.to) = word_at(&units(&e.text), at),
+                (Phase::Start, 2) => (e.from, e.to) = word_at(&units(&visible(&e.text, look.secret)), at),
                 (Phase::Start, 3..) => (e.from, e.to) = (0, units(&e.text).len()),
                 (Phase::Start, _) => e.go(at, d.mods.shift),
                 (_, 1) => e.to = at,

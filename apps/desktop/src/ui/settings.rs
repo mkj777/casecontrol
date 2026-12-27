@@ -3,11 +3,13 @@
 //! "Apply colours before sign-in" and "Save colours to the devices" ask for permission or write to devices, which can take
 //! long, so each of them is only out of order while it is itself at work.
 
+use cc_config::{HomeAssistant, Secret};
 use cc_core::Rgb;
+use cc_ui::field::FieldLook;
 use cc_ui::icons;
 use cc_ui::style::Style;
 use cc_ui::theme::{self, SM};
-use cc_ui::ui::{Access, Role, Ui};
+use cc_ui::ui::{Access, Key, Role, Ui};
 use cc_ui::widgets::{self as w, Button, NumberField, Tone};
 
 use super::home::{GAP, SIDE};
@@ -17,6 +19,7 @@ use super::picker::{Picker, color_button};
 use super::{App, Page};
 use crate::commands;
 use crate::core::Exit;
+use crate::house::Status;
 use crate::prefs::{SettingsPatch, SettingsView};
 use crate::state::AppState;
 use crate::updater::{InstallOutcome, UpdateStatus};
@@ -161,6 +164,7 @@ impl App {
             }
         });
         self.new_device_color(ui, fixed);
+        self.home_assistant(ui, fixed);
         self.found_devices(ui);
         self.programs_line(ui);
         self.advanced(ui, &mut view, &mut patch, off);
@@ -194,6 +198,67 @@ impl App {
                 },
             );
         }
+    }
+
+    /// The connection to Home Assistant (ADR 0001 #53): a switch, and while it is on where the broker is.
+    fn home_assistant(&mut self, ui: &mut Ui, off: bool) {
+        let now = self.core.state.settings().home_assistant.clone();
+        let mut to = now.clone();
+        ui.boxed(Style::col().gap(GAP), |ui| {
+            let hint = match self.core.house.status() {
+                Status::Off => "Every device becomes a lamp there, through an MQTT broker.".to_owned(),
+                Status::NoAddress => "Where is your MQTT broker?".to_owned(),
+                Status::Connecting => "Connecting…".to_owned(),
+                Status::Connected => "Connected".to_owned(),
+                Status::Failed(why) => format!("Not connected: {why}. Trying again…"),
+            };
+            if let Some(on) = w::switch(ui, "Home Assistant", &hint, now.enabled, off) {
+                to.enabled = on;
+            }
+            if !now.enabled {
+                return;
+            }
+            let inner = Style::col()
+                .gap(GAP)
+                .pads(12.0, 0.0, 0.0, 0.0)
+                .line_left(theme::BORDER_STRONG);
+            ui.boxed(inner, |ui| {
+                if let Some(text) = field(ui, "Broker", "homeassistant.local", &now.address, false, off) {
+                    to.address = text;
+                    // the password is for the broker it was entered for
+                    if !now.address.is_empty() {
+                        to.password = Secret::default();
+                    }
+                }
+                if let Some(text) = field(ui, "User", "None", &now.user, false, off) {
+                    to.user = text;
+                }
+                // what is stored is not shown again; a new one replaces it
+                let stored = if now.password.0.is_empty() {
+                    "None"
+                } else {
+                    "Stored"
+                };
+                if let Some(text) = field(ui, "Password", stored, "", true, off) {
+                    to.password = Secret(text);
+                }
+            });
+        });
+        if to != now {
+            self.change_home_assistant(to);
+        }
+    }
+
+    fn change_home_assistant(&mut self, to: HomeAssistant) {
+        self.error = None;
+        self.core.job(
+            "cc-settings",
+            move |core| commands::set_home_assistant(&core.state, to),
+            |app, saved| match saved {
+                Ok(()) => app.start_house(),
+                Err(err) => app.error = Some(err),
+            },
+        );
     }
 
     fn found_devices(&mut self, ui: &mut Ui) {
@@ -364,6 +429,45 @@ fn refusal(why: InstallOutcome) -> String {
             "No update is ready to install.".to_owned()
         }
     }
+}
+
+/// A line with a text field that stands on `stored`. Returns another text once the user is done with it.
+fn field(
+    ui: &mut Ui,
+    name: &str,
+    placeholder: &str,
+    stored: &str,
+    secret: bool,
+    disabled: bool,
+) -> Option<String> {
+    line(ui, name, "", |ui| {
+        let id = ui.id(name);
+        let done = if ui.key(id, |k, _| k == Key::Enter).is_some() {
+            let typed = ui.typing(id);
+            ui.reset_field(id);
+            typed
+        } else {
+            ui.left_text(id)
+        };
+        let done = done
+            // spaces may be part of a password
+            .map(|t| if secret { t } else { t.trim().to_owned() })
+            .filter(|t| t != stored && !disabled);
+        let mut text = done.clone().unwrap_or_else(|| stored.to_owned());
+        let look = FieldLook {
+            name,
+            placeholder,
+            w: 180.0,
+            font: SM,
+            small: true,
+            max: 200,
+            invalid: false,
+            secret,
+            disabled,
+        };
+        ui.text_field(id, &mut text, look);
+        done
+    })
 }
 
 /// A label, smaller below it what there is to know, and a control at the right.

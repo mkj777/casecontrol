@@ -41,6 +41,7 @@ pub mod core;
 pub mod elevated;
 pub mod fetch;
 pub mod hidden;
+pub mod house;
 pub mod logging;
 pub mod power;
 pub mod prefs;
