@@ -3,7 +3,7 @@
 Target: Windows 11, x86_64. One process with an icon in the notification area and one Win32 window, a panel next to the
 clock; no web view and no UI framework: a Rust workspace whose app draws its interface itself (ADR 0001 #49, #50).
 Design goals in priority order: never damage hardware, never interfere with FanControl or other tools, no
-network except the signed auto-update, no admin, nothing used while nothing happens, a backend boundary that admits
+network except the signed auto-update and the optional Home Assistant connection, no admin, nothing used while nothing happens, a backend boundary that admits
 SMBus/PawnIO later.
 
 ## Workspace layout
@@ -20,6 +20,7 @@ crates/
                            identity, ACLs, one HTTPS request
   cc-config/               settings and profiles (TOML in %APPDATA%\CaseControl), paths, migration
   cc-engine/               runtime: detection, per-device worker threads, frame scheduler, profiles, event bus
+  cc-mqtt/                 small MQTT client for the connection to Home Assistant
   cc-ui/                   the native interface toolkit: window, layout, drawing, text, controls, tray, screen readers
   cc-demo/                 sample devices, profiles and programs for trying and photographing the app; never released
 apps/
@@ -31,7 +32,7 @@ reference/openrgb/         copied GPLv2 sources used as protocol reference
 ```
 
 Dependency direction: `cc-core` <- `cc-hid`, `cc-nvapi`, `cc-config`, `cc-conflicts` <- `cc-drivers` <- `cc-engine` <- `apps/desktop`;
-`cc-system` (no internal dependencies) <- `cc-conflicts`, `apps/desktop`; `cc-ui` (no internal dependencies) <- `apps/desktop`.
+`cc-system` (no internal dependencies) <- `cc-conflicts`, `apps/desktop`; `cc-ui` and `cc-mqtt` (no internal dependencies) <- `apps/desktop`.
 `cc-core` compiles on any OS so model tests run anywhere; everything Windows-specific sits behind `#[cfg(windows)]`.
 `cc-ui` and the app are for Windows only.
 
@@ -615,9 +616,24 @@ What the app needs of a UI framework and nothing else; every module says in its 
 - "Apply colours before sign-in" and "Save colours to the devices" are each disabled only while their own job runs (the other
   stays usable); errors show in the settings' error notice as they are.
 
+## Home Assistant (`crates/cc-mqtt`, `apps/desktop/src/house.rs`, `ui/house.rs`, ADR 0001 #53)
+
+Off by default. When it is on, every device is a lamp in Home Assistant, through an MQTT broker.
+
+- **`cc-mqtt`** is as much of MQTT 3.1.1 as this needs, on `std::net`: QoS 0, a last will, no TLS. Packets over 64 KB end
+  the connection.
+- **`house.rs`** knows lamps, not devices. One thread sleeps until a lamp changes or a ping is due (every 30 s), another one
+  until the broker says something. A lost connection is tried again after 5 s, later up to every 60 s.
+- **Topics:** `homeassistant/device/casecontrol_<computer>/config` (discovery), `casecontrol/<computer>/status` (`online`,
+  or `offline` as last will), and per lamp `casecontrol/<computer>/<device id>/state`, `/available` and `/set`. All but
+  `set` are retained; a retained order is an old one and is ignored.
+- **`ui/house.rs`** makes the lamps from the same facts the panel shows, and carries out orders on the window's thread like a
+  click: they can be undone, are saved to the profile, and a device that is left alone is no lamp. Off is brightness 0.
+- The password is in `config.toml`, as readable as the rest of it, and never in the log.
+
 ## Updates (`apps/desktop/src/updater.rs`, ADR 0001 #39, #41)
 
-The app's only network access. Release builds only; debug builds never check, download or install.
+The app's only network access besides the optional connection to Home Assistant. Release builds only; debug builds never check, download or install.
 
 - **Format:** `https://github.com/mkj777/CaseControl/releases/latest/download/latest.json` and minisign signatures, as
   Tauri's updater reads them, because installed versions up to 0.1.4 use that. The public key is a constant in
@@ -686,7 +702,8 @@ No kernel driver, no elevation except the one user-triggered elevated helper run
 and per switch of "Apply colours before sign-in" (ADR 0001 #42; also once at uninstall when the start-up task exists),
 no service, no telemetry. The start-up task runs as the user with a limited token (S4U), never as SYSTEM or with
 highest privileges. The only network access is the signed auto-update from GitHub releases (see Updates, ADR 0001 #39),
-through Windows' own HTTPS stack; `cargo-deny` bans every HTTP client crate and enforces a license allowlist (licences
+through Windows' own HTTPS stack, and, off until the user switches it on, an MQTT connection to the broker they name (see
+Home Assistant, ADR 0001 #53); `cargo-deny` bans every HTTP client crate and enforces a license allowlist (licences
 compatible with the project's GPL-2.0-or-later).
 
 `unsafe` is denied in the whole workspace and allowed only in the modules that talk to Windows or a driver: in `cc-hid`

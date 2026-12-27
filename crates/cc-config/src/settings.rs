@@ -71,6 +71,9 @@ pub struct Settings {
     /// value that is not a boolean loads as the default.
     #[serde(deserialize_with = "lenient_false", skip_serializing_if = "is_false")]
     pub apply_before_sign_in: bool,
+    /// The connection to Home Assistant (ADR 0001 #53). Written only when something about it was set.
+    #[serde(skip_serializing_if = "HomeAssistant::is_unset")]
+    pub home_assistant: HomeAssistant,
     /// Unknown top-level keys, preserved across a load/save cycle.
     #[serde(flatten)]
     pub extra: toml::Table,
@@ -91,8 +94,43 @@ impl Default for Settings {
             keep_colors_on_sign_out: true,
             save_to_devices: false,
             apply_before_sign_in: false,
+            home_assistant: HomeAssistant::default(),
             extra: toml::Table::new(),
         }
+    }
+}
+
+/// The connection to Home Assistant through an MQTT broker in the local network (ADR 0001 #53).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HomeAssistant {
+    /// Connect at all. Off by default.
+    pub enabled: bool,
+    /// The broker: `host` or `host:port`.
+    pub address: String,
+    /// User at the broker; empty for none.
+    pub user: String,
+    /// Its password. As readable as the rest of the file, which only the user's account can open.
+    pub password: Secret,
+    /// Unknown keys of the table.
+    #[serde(flatten)]
+    pub extra: toml::Table,
+}
+
+impl HomeAssistant {
+    fn is_unset(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// A text that never gets into a log.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Secret(pub String);
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(if self.0.is_empty() { "none" } else { "***" })
     }
 }
 
@@ -770,6 +808,17 @@ brightness = -4
             "{text}"
         );
         assert_eq!(Settings::load(&paths).expect("reload"), s);
+    }
+
+    #[test]
+    fn the_password_is_saved_but_never_printed() {
+        let (_tmp, paths) = temp_paths();
+        let mut s = Settings::default();
+        assert!(!s.to_toml().expect("toml").contains("home_assistant"));
+        s.home_assistant.password = Secret("hunter2".into());
+        s.save(&paths).expect("save");
+        assert_eq!(Settings::load(&paths).expect("load"), s);
+        assert!(!format!("{s:?}").contains("hunter2"));
     }
 
     #[test]

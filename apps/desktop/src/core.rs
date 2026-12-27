@@ -12,6 +12,7 @@ use std::thread::{self, JoinHandle};
 use cc_ui::window::Waker;
 use parking_lot::Mutex;
 
+use crate::house::House;
 use crate::state::AppState;
 use crate::ui::App;
 use crate::updater::AppUpdater;
@@ -93,6 +94,8 @@ pub struct Core {
     pub state: AppState,
     /// The updates.
     pub updater: AppUpdater,
+    /// The connection to Home Assistant.
+    pub house: House,
     link: Link,
     exit: Mutex<Exit>,
     keeper: Mutex<Option<JoinHandle<()>>>,
@@ -107,6 +110,7 @@ impl Core {
         Arc::new(Self {
             state,
             updater,
+            house: House::default(),
             link,
             exit: Mutex::default(),
             keeper: Mutex::default(),
@@ -172,6 +176,7 @@ impl Core {
     /// anything. `for_uninstall`: see [`AppState::shut_down`].
     pub fn stop(&self, for_uninstall: bool) {
         self.for_uninstall.fetch_or(for_uninstall, Ordering::AcqRel);
+        self.house.stop();
         self.state.stop_autosave();
         // the lock is held until the keeper has ended, so that whoever calls second waits as well
         if let Some(keeper) = self.keeper.lock().take()

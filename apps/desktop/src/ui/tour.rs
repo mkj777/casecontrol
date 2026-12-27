@@ -314,6 +314,28 @@ fn the_settings() {
         .away()
         .picture("settings")
         .has("Start with Windows");
+    t.click("Home Assistant")
+        .away()
+        .picture("settings-home-assistant")
+        .has("Where is your MQTT broker?")
+        .click("Broker");
+    // nobody listens at this port
+    t.stage.type_text("127.0.0.1:1").key(Key::Enter);
+    assert_eq!(
+        t.stage.app.core.state.settings().home_assistant.address,
+        "127.0.0.1:1"
+    );
+    t.click("User");
+    t.stage.type_text("me");
+    t.click("Password");
+    t.stage.type_text("pw");
+    // leaving a field is enough
+    t.click("Home Assistant").lacks("Password");
+    let saved = t.stage.app.core.state.settings().home_assistant.clone();
+    assert_eq!(
+        (saved.enabled, saved.user.as_str(), saved.password.0.as_str()),
+        (false, "me", "pw")
+    );
     t.click("Advanced")
         .away()
         .picture("settings-advanced")

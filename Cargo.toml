@@ -10,6 +10,7 @@ members = [
     "crates/cc-config",
     "crates/cc-engine",
     "crates/cc-demo",
+    "crates/cc-mqtt",
     "crates/cc-ui",
     "apps/desktop",
 ]
@@ -33,6 +34,7 @@ cc-system = { path = "crates/cc-system" }
 cc-config = { path = "crates/cc-config" }
 cc-engine = { path = "crates/cc-engine" }
 cc-demo = { path = "crates/cc-demo" }
+cc-mqtt = { path = "crates/cc-mqtt" }
 cc-ui = { path = "crates/cc-ui" }
 
 # model / serialization

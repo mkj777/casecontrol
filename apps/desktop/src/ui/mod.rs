@@ -8,6 +8,7 @@ mod changes;
 mod color;
 mod facts;
 mod home;
+mod house;
 mod leds;
 mod model;
 mod modes;
@@ -166,6 +167,7 @@ impl App {
         self.found = true;
         self.read_devices();
         self.read_profiles();
+        self.start_house();
         self.core.job("cc-start-checks", start_checks, |app, scan| {
             app.take_scan(scan);
             let suites = app.rival_suites();
@@ -317,6 +319,7 @@ impl View for App {
         if self.go.is_some() {
             ui.refresh();
         }
+        self.tell_house();
     }
 }
 
@@ -332,6 +335,13 @@ const PROFILE: u32 = 100;
 impl window::App for App {
     fn woken(&mut self, win: &mut Control<'_>) {
         self.hear();
+        if self.core.house.is_on() {
+            // a hidden panel reads the devices only when it is shown, but Home Assistant wants to know now
+            if self.core.link().take_devices_changed() {
+                self.read_devices();
+            }
+            self.tell_house();
+        }
         match self.wish.take() {
             Some(Wish::Show) => self.present(win),
             Some(Wish::Quit) => win.quit(),
