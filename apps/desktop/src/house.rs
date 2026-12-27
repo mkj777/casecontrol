@@ -55,7 +55,7 @@ pub struct Lamp {
 
 impl Lamp {
     fn key(&self) -> String {
-        key(self.id.as_str())
+        key(&self.id)
     }
 
     fn state(&self) -> Value {
@@ -137,7 +137,8 @@ enum Mail {
     Lamps(Vec<Lamp>),
     /// From the reading thread of the connection with this number.
     Heard(u64, Result<Event, cc_mqtt::Error>),
-    Stop(Sender<()>),
+    /// The end; with `true` the lamps are to be removed from Home Assistant.
+    Stop(Sender<()>, bool),
 }
 
 #[derive(Debug, Default)]
@@ -153,9 +154,9 @@ struct Running {
 pub struct House(Mutex<Running>);
 
 impl House {
-    /// Connects as `to` says, or not at all, after a goodbye to the connection there was.
+    /// Connects as `to` says, or not at all. The connection there was takes its lamps along.
     pub fn start(&self, to: &HomeAssistant, link: &Link) {
-        self.stop();
+        self.stop(true);
         let mut running = self.0.lock();
         let status = match (to.enabled, to.address.trim().is_empty()) {
             (false, _) => return,
@@ -206,12 +207,13 @@ impl House {
         self.0.lock().status.lock().clone()
     }
 
-    /// Says goodbye, so that the lamps are unavailable at once. Waits a moment for it.
-    pub fn stop(&self) {
+    /// Says goodbye, so that the lamps are unavailable at once, or gone if they are to be `removed`. Waits a moment
+    /// for it.
+    pub fn stop(&self, removed: bool) {
         let mail = std::mem::take(&mut *self.0.lock()).mail;
         if let Some(mail) = mail {
             let (done, wait) = mpsc::channel();
-            if mail.send(Mail::Stop(done)).is_ok() {
+            if mail.send(Mail::Stop(done, removed)).is_ok() {
                 let _ = wait.recv_timeout(GOODBYE);
             }
         }
@@ -263,7 +265,7 @@ impl Connection {
                 match inbox.recv_timeout(until.saturating_duration_since(Instant::now())) {
                     Ok(Mail::Lamps(new)) => lamps = new,
                     Ok(Mail::Heard(..)) => {}
-                    Ok(Mail::Stop(done)) => {
+                    Ok(Mail::Stop(done, _)) => {
                         let _ = done.send(());
                         return;
                     }
@@ -352,8 +354,14 @@ impl Connection {
                         self.order(lamps, lamp, &payload);
                     }
                 }
-                Ok(Mail::Stop(done)) => {
+                Ok(Mail::Stop(done, removed)) => {
                     let _ = client.publish(gone, true);
+                    if removed {
+                        // an empty message makes the broker forget the topic
+                        for topic in sent.keys().chain([&status]) {
+                            let _ = client.publish(Message { topic, payload: "" }, true);
+                        }
+                    }
                     let _ = client.disconnect();
                     return Ok(End::Stopped(Some(done)));
                 }
@@ -530,16 +538,25 @@ impl Topics {
     }
 }
 
+/// The name of a device in the topics. Ids may hold serial numbers, which are nobody's business there, so it is a hash
+/// (FNV-1a): the same after every start, and too short to find the id again.
+pub fn key(id: &DeviceId) -> String {
+    let hash = id.as_str().bytes().fold(0x811C_9DC5_u32, |h, b| {
+        (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
+    });
+    format!("lamp_{hash:08x}")
+}
+
 /// `text` with nothing but small letters, digits and `_`.
-pub fn key(text: &str) -> String {
-    let plain = |c: char| {
+fn plain(text: &str) -> String {
+    let one = |c: char| {
         if c.is_ascii_alphanumeric() {
             c.to_ascii_lowercase()
         } else {
             '_'
         }
     };
-    text.chars().map(plain).collect()
+    text.chars().map(one).collect()
 }
 
 /// This computer's name in the topics.
@@ -551,7 +568,7 @@ fn node() -> String {
     if name.is_empty() {
         "pc".to_owned()
     } else {
-        key(&name)
+        plain(&name)
     }
 }
 
@@ -629,13 +646,14 @@ mod tests {
     fn home_assistant_learns_where_to_find_a_lamp() {
         let topics = Topics::of("pc");
         let about = discovery(&topics, &[lamp()]);
-        let one = &about["components"]["hid_1462_7d75_a_1"];
+        let one = &about["components"][lamp().key()];
         assert_eq!(topics.discovery(), "homeassistant/device/casecontrol_pc/config");
-        assert_eq!(one["command_topic"], "casecontrol/pc/hid_1462_7d75_a_1/set");
+        assert_eq!(lamp().key(), key(&lamp().id), "it stays the same");
+        assert!(!about.to_string().contains("7d75"), "{about}");
         assert_eq!(one["supported_color_modes"], json!(["rgb"]));
         assert_eq!(one["effect_list"].as_array().map(Vec::len), Some(13));
         let to = one["command_topic"].as_str().expect("a topic");
-        assert_eq!(topics.lamp_of(to), Some("hid_1462_7d75_a_1"));
+        assert_eq!(topics.lamp_of(to), Some(lamp().key().as_str()));
         assert_eq!(topics.lamp_of("casecontrol/pc2/x/set"), None);
     }
 }

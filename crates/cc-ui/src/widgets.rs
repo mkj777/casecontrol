@@ -604,6 +604,7 @@ impl NumberField<'_> {
                     small: true,
                     max: 9,
                     invalid: false,
+                    secret: false,
                     disabled: self.disabled,
                 },
             );

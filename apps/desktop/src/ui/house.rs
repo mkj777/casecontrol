@@ -232,7 +232,7 @@ mod tests {
         );
 
         let lamp = of(&app, DeviceKind::Keyboard);
-        let topic = format!("casecontrol/demo/{}/set", crate::house::key(lamp.id.as_str()));
+        let topic = format!("casecontrol/demo/{}/set", crate::house::key(&lamp.id));
         let mut packet = vec![0x30, 0, 0, topic.len() as u8];
         packet.extend(topic.bytes());
         packet.extend(br#"{"state":"OFF"}"#);
@@ -252,7 +252,7 @@ mod tests {
         app.tell_house();
         read_until(&mut stream, &["/availableoffline"]);
         assert_eq!(app.core.house.status(), Connection::Connected);
-        app.core.house.stop();
+        app.core.house.stop(false);
         read_until(&mut stream, &["demo/statusoffline"]);
         assert_eq!(app.core.house.status(), Connection::Off);
     }

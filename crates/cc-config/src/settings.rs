@@ -124,9 +124,18 @@ impl HomeAssistant {
 }
 
 /// A text that never gets into a log.
-#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(transparent)]
 pub struct Secret(pub String);
+
+impl<'de> Deserialize<'de> for Secret {
+    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> std::result::Result<Self, D::Error> {
+        // the usual error quotes the value
+        String::deserialize(from)
+            .map(Self)
+            .map_err(|_| serde::de::Error::custom("a password has to be a text"))
+    }
+}
 
 impl std::fmt::Debug for Secret {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -271,9 +280,13 @@ impl Settings {
     }
 
     /// Parses settings from TOML text. The frame rate is clamped; unknown keys land in `extra`, retired keys of
-    /// earlier versions are dropped.
-    pub fn from_toml(text: &str) -> std::result::Result<Self, toml::de::Error> {
-        let mut settings: Self = toml::from_str(text)?;
+    /// earlier versions are dropped. The error is for the log: it names the line but does not quote it, as the
+    /// parser's own would, because a password may stand there.
+    pub fn from_toml(text: &str) -> std::result::Result<Self, String> {
+        let mut settings: Self = toml::from_str(text).map_err(|err: toml::de::Error| {
+            let before = err.span().and_then(|s| text.get(..s.start)).unwrap_or_default();
+            format!("line {}: {}", before.matches('\n').count() + 1, err.message())
+        })?;
         for key in RETIRED_KEYS {
             settings.extra.remove(*key);
         }
@@ -819,6 +832,14 @@ brightness = -4
         s.save(&paths).expect("save");
         assert_eq!(Settings::load(&paths).expect("load"), s);
         assert!(!format!("{s:?}").contains("hunter2"));
+        for broken in [
+            "password = \"hunter2",
+            "password = [\"hunter2\"]",
+            "password = \"hunter2\" x",
+        ] {
+            let err = Settings::from_toml(&format!("[home_assistant]\n{broken}\n")).expect_err(broken);
+            assert!(err.starts_with("line ") && !err.contains("hunter2"), "{err}");
+        }
     }
 
     #[test]

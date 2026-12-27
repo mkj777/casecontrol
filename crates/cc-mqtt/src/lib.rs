@@ -1,11 +1,11 @@
 //! As much of MQTT 3.1.1 as CaseControl needs for Home Assistant (ADR 0001 #53): sign in with a last will, publish and
-//! subscribe with QoS 0, ping. No TLS: the broker stands in the local network.
+//! subscribe with QoS 0, ping. No TLS, so [`connect`] only goes to addresses in the local network.
 //!
 //! [`connect`] gives two halves: the [`Client`] writes, the [`Incoming`] blocks its thread until the broker says
 //! something. When the client is dropped the connection ends and so does the other half.
 
 use std::io::{self, Read, Write};
-use std::net::{Shutdown, TcpStream, ToSocketAddrs};
+use std::net::{IpAddr, Shutdown, TcpStream, ToSocketAddrs};
 use std::time::Duration;
 
 /// Port of a broker whose address names none.
@@ -21,6 +21,9 @@ pub enum Error {
     /// The address is not one, or the name is not known in this network.
     #[error("the address is not known")]
     Address,
+    /// The address is outside of the local network.
+    #[error("the connection is not encrypted, so the broker has to be in your own network")]
+    NotLocal,
     /// The network or the other side.
     #[error("{0}")]
     Io(#[from] io::Error),
@@ -110,6 +113,14 @@ fn host_and_port(address: &str) -> Result<(&str, u16), Error> {
     Ok((host, port))
 }
 
+/// Whether nothing on the way to `ip` is outside of the local network.
+fn is_local(ip: IpAddr) -> bool {
+    match ip.to_canonical() {
+        IpAddr::V4(ip) => ip.is_loopback() || ip.is_private() || ip.is_link_local(),
+        IpAddr::V6(ip) => ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local(),
+    }
+}
+
 /// Connects and signs in. Takes up to some seconds.
 pub fn connect(with: &Options<'_>) -> Result<(Client, Incoming), Error> {
     let mut last = Error::Address;
@@ -117,6 +128,13 @@ pub fn connect(with: &Options<'_>) -> Result<(Client, Incoming), Error> {
         .to_socket_addrs()
         .map_err(|_| Error::Address)?;
     for address in addresses {
+        if !is_local(address.ip()) {
+            // another address of the same name may be a local one
+            if matches!(last, Error::Address) {
+                last = Error::NotLocal;
+            }
+            continue;
+        }
         match TcpStream::connect_timeout(&address, TIMEOUT) {
             Ok(stream) => return sign_in(stream, with),
             Err(err) => last = err.into(),
@@ -284,6 +302,37 @@ mod tests {
     use std::thread::{self, JoinHandle};
 
     use super::*;
+
+    #[test]
+    fn a_password_never_leaves_the_local_network() {
+        for (ip, local) in [
+            ("127.0.0.1", true),
+            ("192.168.1.2", true),
+            ("10.0.0.1", true),
+            ("::1", true),
+            ("fd00::1", true),
+            ("fe80::1", true),
+            ("::ffff:192.168.1.2", true),
+            ("8.8.8.8", false),
+            ("::ffff:8.8.8.8", false),
+            ("2001:db8::1", false),
+        ] {
+            assert_eq!(is_local(ip.parse().expect("an address")), local, "{ip}");
+        }
+        let gone = Message {
+            topic: "t",
+            payload: "",
+        };
+        let there = Options {
+            address: "192.0.2.1",
+            client_id: "c",
+            user: "u",
+            password: "p",
+            keep_alive: TIMEOUT,
+            will: gone,
+        };
+        assert!(matches!(connect(&there), Err(Error::NotLocal)));
+    }
 
     fn options(address: &str) -> Options<'_> {
         Options {

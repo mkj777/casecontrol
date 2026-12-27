@@ -35,8 +35,8 @@ network access is the signed auto-update from GitHub releases and, if you switch
 Every device can be a lamp in Home Assistant, with colour, brightness and the twelve effects. It needs an MQTT broker (such
 as Mosquitto) and Home Assistant's MQTT integration. Then switch on "Home Assistant" in CaseControl's settings and enter
 the broker's address, user and password. The lamps appear by themselves; while CaseControl is not running they are
-unavailable. The connection is not encrypted and the password is stored readable in your own settings file, so use a
-broker in your own network and a user that is only for CaseControl. That user needs to write `homeassistant/device/+/config`
+unavailable. The connection is not encrypted, so only brokers in your own network are accepted. The password is stored readable in
+your own settings file, so use a user that is only for CaseControl. That user needs to write `homeassistant/device/+/config`
 and to read and write `casecontrol/#`.
 
 ## Build and check

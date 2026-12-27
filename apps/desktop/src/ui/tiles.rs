@@ -416,6 +416,7 @@ fn rename_dialog(ui: &mut Ui, to: &mut String, error: Option<&str>, busy: bool) 
         small: false,
         max: NAME_MAX,
         invalid: error.is_some(),
+        secret: false,
         disabled: false,
     };
     let body = |ui: &mut Ui| {

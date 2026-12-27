@@ -620,16 +620,18 @@ What the app needs of a UI framework and nothing else; every module says in its 
 
 Off by default. When it is on, every device is a lamp in Home Assistant, through an MQTT broker.
 
-- **`cc-mqtt`** is as much of MQTT 3.1.1 as this needs, on `std::net`: QoS 0, a last will, no TLS. Packets over 64 KB end
+- **`cc-mqtt`** is as much of MQTT 3.1.1 as this needs, on `std::net`: QoS 0, a last will. No TLS, so it only connects to
+  loopback, private and link-local addresses. Packets over 64 KB end
   the connection.
 - **`house.rs`** knows lamps, not devices. One thread sleeps until a lamp changes or a ping is due (every 30 s), another one
   until the broker says something. A lost connection is tried again after 5 s, later up to every 60 s.
 - **Topics:** `homeassistant/device/casecontrol_<computer>/config` (discovery), `casecontrol/<computer>/status` (`online`,
-  or `offline` as last will), and per lamp `casecontrol/<computer>/<device id>/state`, `/available` and `/set`. All but
-  `set` are retained; a retained order is an old one and is ignored.
+  or `offline` as last will), and per lamp `casecontrol/<computer>/<hash of the device id>/state`, `/available` and `/set`. All but
+  `set` are retained, and removed when it is switched off; a retained order is an old one and is ignored.
 - **`ui/house.rs`** makes the lamps from the same facts the panel shows, and carries out orders on the window's thread like a
   click: they can be undone, are saved to the profile, and a device that is left alone is no lamp. Off is brightness 0.
-- The password is in `config.toml`, as readable as the rest of it, and never in the log.
+- The password is in `config.toml`, as readable as the rest of it, never in the log, and forgotten
+  when another broker is entered.
 
 ## Updates (`apps/desktop/src/updater.rs`, ADR 0001 #39, #41)
 

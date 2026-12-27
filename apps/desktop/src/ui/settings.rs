@@ -223,10 +223,14 @@ impl App {
                 .pads(12.0, 0.0, 0.0, 0.0)
                 .line_left(theme::BORDER_STRONG);
             ui.boxed(inner, |ui| {
-                if let Some(text) = field(ui, "Broker", "homeassistant.local", &now.address, off) {
+                if let Some(text) = field(ui, "Broker", "homeassistant.local", &now.address, false, off) {
                     to.address = text;
+                    // the password is for the broker it was entered for
+                    if !now.address.is_empty() {
+                        to.password = Secret::default();
+                    }
                 }
-                if let Some(text) = field(ui, "User", "None", &now.user, off) {
+                if let Some(text) = field(ui, "User", "None", &now.user, false, off) {
                     to.user = text;
                 }
                 // what is stored is not shown again; a new one replaces it
@@ -235,7 +239,7 @@ impl App {
                 } else {
                     "Stored"
                 };
-                if let Some(text) = field(ui, "Password", stored, "", off) {
+                if let Some(text) = field(ui, "Password", stored, "", true, off) {
                     to.password = Secret(text);
                 }
             });
@@ -428,7 +432,14 @@ fn refusal(why: InstallOutcome) -> String {
 }
 
 /// A line with a text field that stands on `stored`. Returns another text once the user is done with it.
-fn field(ui: &mut Ui, name: &str, placeholder: &str, stored: &str, disabled: bool) -> Option<String> {
+fn field(
+    ui: &mut Ui,
+    name: &str,
+    placeholder: &str,
+    stored: &str,
+    secret: bool,
+    disabled: bool,
+) -> Option<String> {
     line(ui, name, "", |ui| {
         let id = ui.id(name);
         let done = if ui.key(id, |k, _| k == Key::Enter).is_some() {
@@ -450,6 +461,7 @@ fn field(ui: &mut Ui, name: &str, placeholder: &str, stored: &str, disabled: boo
             small: true,
             max: 200,
             invalid: false,
+            secret,
             disabled,
         };
         ui.text_field(id, &mut text, look);

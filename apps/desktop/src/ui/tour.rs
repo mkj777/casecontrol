@@ -329,6 +329,7 @@ fn the_settings() {
     t.stage.type_text("me");
     t.click("Password");
     t.stage.type_text("pw");
+    t.away().picture("settings-home-assistant-password").lacks("pw");
     // leaving a field is enough
     t.click("Home Assistant").lacks("Password");
     let saved = t.stage.app.core.state.settings().home_assistant.clone();

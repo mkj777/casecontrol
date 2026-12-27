@@ -176,7 +176,7 @@ impl Core {
     /// anything. `for_uninstall`: see [`AppState::shut_down`].
     pub fn stop(&self, for_uninstall: bool) {
         self.for_uninstall.fetch_or(for_uninstall, Ordering::AcqRel);
-        self.house.stop();
+        self.house.stop(false);
         self.state.stop_autosave();
         // the lock is held until the keeper has ended, so that whoever calls second waits as well
         if let Some(keeper) = self.keeper.lock().take()
