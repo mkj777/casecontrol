@@ -56,7 +56,6 @@ parking_lot = "0.12"
 # platform
 windows = "0.62"
 windows-core = "0.62"
-windows-sys = "0.61"
 directories = "6"
 # screen readers; does nothing until one asks for the window's content
 accesskit = "0.25"

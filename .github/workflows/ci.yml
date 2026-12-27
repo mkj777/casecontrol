@@ -2,6 +2,7 @@ name: ci
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
   # release.yml runs the same checks before it builds a release.
@@ -20,6 +21,7 @@ env:
 
 jobs:
   check:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -34,7 +36,7 @@ jobs:
 
   # The installer of every pull request can be downloaded from its run and tried. A release builds its own.
   installer:
-    if: github.ref_type != 'tag'
+    if: (github.ref_type != 'tag') && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -52,3 +54,8 @@ jobs:
           name: CaseControl-setup
           path: target/release/CaseControl_*_x64-setup.exe
           if-no-files-found: error
+
+      # What only a release would do otherwise: its tools have to be there, too.
+      - name: Try the signing
+        shell: bash
+        run: bash scripts/sign.sh --try

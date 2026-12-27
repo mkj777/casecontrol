@@ -27,7 +27,7 @@ network access is the signed auto-update from GitHub releases and, if you switch
 | `crates/cc-ui` | the interface toolkit: window, layout, drawing, text, controls |
 | `crates/cc-demo` | sample devices, profiles and programs, for trying the app without touching anything real |
 | `apps/desktop` | the app and its installer |
-| `scripts` | the checks, the installer, trying the app |
+| `scripts` | the checks, the installer and its signature, trying the app |
 | `reference/openrgb` | GPLv2 sources copied for protocol reference |
 
 ## Home Assistant
