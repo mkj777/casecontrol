@@ -450,7 +450,8 @@ fn field(
             ui.left_text(id)
         };
         let done = done
-            .map(|t| t.trim().to_owned())
+            // spaces may be part of a password
+            .map(|t| if secret { t } else { t.trim().to_owned() })
             .filter(|t| t != stored && !disabled);
         let mut text = done.clone().unwrap_or_else(|| stored.to_owned());
         let look = FieldLook {

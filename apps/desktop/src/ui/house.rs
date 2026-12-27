@@ -1,7 +1,7 @@
 //! The devices as lamps of Home Assistant (ADR 0001 #53, [`crate::house`]): what they show, and what they are asked to
 //! show. An order takes the way of a click in the panel, so it can be undone, and what is left alone stays alone.
 
-use cc_core::{DeviceId, Rgb};
+use cc_core::{DeviceId, Effect, EffectKind, Rgb};
 
 use super::App;
 use super::changes::Wish;
@@ -28,6 +28,13 @@ impl App {
         }
     }
 
+    /// Home Assistant is off or elsewhere now, but the broker at `address` could not be told.
+    pub fn house_left_behind(&mut self, address: &str) {
+        self.error = Some(format!(
+            "The broker at {address} could not be reached, so lamps of this computer may still be in Home Assistant."
+        ));
+    }
+
     fn facts_for(&self, id: &DeviceId) -> Option<Facts> {
         self.all_facts().into_iter().find(|f| f.id() == id && !f.locked())
     }
@@ -48,10 +55,7 @@ impl App {
             self.switch_device(&f, true);
         }
         let wish = self.facts_for(id).and_then(|f| match order.effect {
-            Some(Some(kind)) => {
-                let shown = order.color.map_or_else(|| f.shown(), |c| vec![c]);
-                f.can_play().then(|| Wish::Effect(kind.start(&shown)))
-            }
+            Some(Some(kind)) => effect(&f, kind, order.color).map(Wish::Effect),
             Some(None) => match order.color {
                 Some(color) => f.lit(color),
                 None => f.stilled(),
@@ -61,13 +65,51 @@ impl App {
         if let Some(wish) = wish {
             self.ask(id, wish);
         }
-        if let Some(percent) = order.brightness {
+        if let Some(percent) = order.brightness
+            && let Some(f) = self.facts_for(id).filter(|f| f.fixed_brightness().is_empty())
+        {
+            // as the panel's bar does it
+            if f.dims_only_directly()
+                && let Some(wish) = f.stilled()
+            {
+                self.ask(id, wish);
+            }
             self.dim(Some(id), percent, true);
             if let Some(wish) = self.facts_for(id).and_then(|f| f.levelled()) {
                 self.ask(id, wish);
             }
         }
     }
+}
+
+/// The effect to ask for so that the device shows `kind`; `None` if it cannot, or already does as asked.
+fn effect(f: &Facts, kind: EffectKind, color: Option<Rgb>) -> Option<Effect> {
+    if !f.can_play() {
+        return None;
+    }
+    let before = f.plays();
+    if let Some(running) = before.filter(|e| e.kind == kind) {
+        // a scene repeats the colour that was reported; that is no new one
+        let color = color.filter(|c| *c != reported(f))?;
+        return Some(Effect {
+            colors: vec![color],
+            ..running.clone()
+        });
+    }
+    let shown = color.map_or_else(|| f.shown(), |c| vec![c]);
+    let mut effect = kind.start(&shown);
+    // as in the panel: one device alone does not wait for the others
+    effect.across = before.is_some_and(|e| e.across);
+    effect.way = before.map_or(effect.way, |e| e.way);
+    Some(effect)
+}
+
+/// The one colour Home Assistant is told.
+fn reported(f: &Facts) -> Rgb {
+    f.shown()
+        .into_iter()
+        .find(|c| *c != Rgb::BLACK)
+        .unwrap_or(Rgb::WHITE)
 }
 
 fn lamp(f: &Facts, dark: bool) -> Lamp {
@@ -79,11 +121,7 @@ fn lamp(f: &Facts, dark: bool) -> Lamp {
         available: !f.locked(),
         on: f.is_on() && !dark,
         brightness: f.percent(),
-        color: f
-            .shown()
-            .into_iter()
-            .find(|c| *c != Rgb::BLACK)
-            .unwrap_or(Rgb::WHITE),
+        color: reported(f),
         effect: f.plays().map(|e| e.kind),
     }
 }

@@ -627,7 +627,9 @@ Off by default. When it is on, every device is a lamp in Home Assistant, through
   until the broker says something. A lost connection is tried again after 5 s, later up to every 60 s.
 - **Topics:** `homeassistant/device/casecontrol_<computer>/config` (discovery), `casecontrol/<computer>/status` (`online`,
   or `offline` as last will), and per lamp `casecontrol/<computer>/<hash of the device id>/state`, `/available` and `/set`. All but
-  `set` are retained, and removed when it is switched off; a retained order is an old one and is ignored.
+  `set` are retained, and removed when it is switched off or another broker is entered; if that broker cannot be reached then,
+  the panel says so. A retained order is an old one and is ignored. The retained `/available` topics are read after
+  connecting, so a lamp that vanished in the meantime becomes unavailable.
 - **`ui/house.rs`** makes the lamps from the same facts the panel shows, and carries out orders on the window's thread like a
   click: they can be undone, are saved to the profile, and a device that is left alone is no lamp. Off is brightness 0.
 - The password is in `config.toml`, as readable as the rest of it, never in the log, and forgotten

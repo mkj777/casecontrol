@@ -144,6 +144,8 @@ enum Mail {
 #[derive(Debug, Default)]
 struct Running {
     mail: Option<Sender<Mail>>,
+    /// The broker `mail` is connected to.
+    address: String,
     /// What was handed over last.
     lamps: Vec<Lamp>,
     status: Arc<Mutex<Status>>,
@@ -154,9 +156,11 @@ struct Running {
 pub struct House(Mutex<Running>);
 
 impl House {
-    /// Connects as `to` says, or not at all. The connection there was takes its lamps along.
+    /// Connects as `to` says, or not at all. The connection there was takes its lamps along, unless the new one goes to
+    /// the same broker. Does not wait for it.
     pub fn start(&self, to: &HomeAssistant, link: &Link) {
-        self.stop(true);
+        let stays = to.enabled && self.0.lock().address == to.address.trim();
+        let before = self.end(!stays);
         let mut running = self.0.lock();
         let status = match (to.enabled, to.address.trim().is_empty()) {
             (false, _) => return,
@@ -175,12 +179,16 @@ impl House {
             status: running.status.clone(),
             mail: mail.clone(),
             count: 0,
+            after: before,
         };
         let spawned = thread::Builder::new()
             .name("cc-house".to_owned())
             .spawn(move || connection.run(&inbox));
         match spawned {
-            Ok(_) => running.mail = Some(mail),
+            Ok(_) => {
+                running.mail = Some(mail);
+                running.address = to.address.trim().to_owned();
+            }
             Err(err) => *running.status.lock() = Status::Failed(err.to_string()),
         }
     }
@@ -210,13 +218,17 @@ impl House {
     /// Says goodbye, so that the lamps are unavailable at once, or gone if they are to be `removed`. Waits a moment
     /// for it.
     pub fn stop(&self, removed: bool) {
-        let mail = std::mem::take(&mut *self.0.lock()).mail;
-        if let Some(mail) = mail {
-            let (done, wait) = mpsc::channel();
-            if mail.send(Mail::Stop(done, removed)).is_ok() {
-                let _ = wait.recv_timeout(GOODBYE);
-            }
+        if let Some(wait) = self.end(removed) {
+            let _ = wait.recv_timeout(GOODBYE);
         }
+    }
+
+    /// Tells the connection there is to end. The result hears when it has.
+    fn end(&self, removed: bool) -> Option<Receiver<()>> {
+        let mail = std::mem::take(&mut *self.0.lock()).mail?;
+        let (done, wait) = mpsc::channel();
+        mail.send(Mail::Stop(done, removed)).ok()?;
+        Some(wait)
     }
 }
 
@@ -228,6 +240,8 @@ struct Connection {
     mail: Sender<Mail>,
     /// Counts the connections.
     count: u64,
+    /// Hears when the connection before this one has ended.
+    after: Option<Receiver<()>>,
 }
 
 /// Why a connection ended.
@@ -245,6 +259,10 @@ impl From<cc_mqtt::Error> for End {
 
 impl Connection {
     fn run(mut self, inbox: &Receiver<Mail>) {
+        // its goodbye must not come after the greeting of this one
+        if let Some(after) = self.after.take() {
+            let _ = after.recv();
+        }
         let mut lamps = Vec::new();
         let mut wait = RETRY.0;
         loop {
@@ -265,7 +283,10 @@ impl Connection {
                 match inbox.recv_timeout(until.saturating_duration_since(Instant::now())) {
                     Ok(Mail::Lamps(new)) => lamps = new,
                     Ok(Mail::Heard(..)) => {}
-                    Ok(Mail::Stop(done, _)) => {
+                    Ok(Mail::Stop(done, removed)) => {
+                        if removed {
+                            self.say_left_behind();
+                        }
                         let _ = done.send(());
                         return;
                     }
@@ -282,6 +303,12 @@ impl Connection {
             // a panel on screen shows it
             self.link.tell(|_| {});
         }
+    }
+
+    /// Says that the lamps could not be removed.
+    fn say_left_behind(&self) {
+        let address = self.to.address.trim().to_owned();
+        self.link.tell(move |app| app.house_left_behind(&address));
     }
 
     fn connected(&mut self, inbox: &Receiver<Mail>, lamps: &mut Vec<Lamp>, wait: &mut Duration) -> End {
@@ -313,6 +340,8 @@ impl Connection {
         self.count += 1;
         self.listen(incoming);
         client.subscribe(&topics.of_lamp("+", "set"))?;
+        // what the broker kept of earlier connections
+        client.subscribe(&topics.of_lamp("+", "available"))?;
         let mut sent = BTreeMap::new();
         publish(&mut client, &topics, lamps, &mut sent)?;
         client.publish(
@@ -350,16 +379,27 @@ impl Connection {
                     }),
                 )) => {
                     // an order the broker kept is an old one
-                    if !retained && let Some(lamp) = topics.lamp_of(&topic) {
+                    if !retained && let Some(lamp) = topics.lamp_of(&topic, "set") {
                         self.order(lamps, lamp, &payload);
+                    } else if retained && let Some(key) = topics.lamp_of(&topic, "available") {
+                        // a lamp that is gone since then becomes unavailable, and is removed with the others
+                        sent.entry(topics.of_lamp(key, "state")).or_default();
+                        sent.entry(topic)
+                            .or_insert_with(|| String::from_utf8_lossy(&payload).into_owned());
+                        due = due.or(Some(last + PACE));
                     }
                 }
                 Ok(Mail::Stop(done, removed)) => {
                     let _ = client.publish(gone, true);
                     if removed {
                         // an empty message makes the broker forget the topic
-                        for topic in sent.keys().chain([&status]) {
-                            let _ = client.publish(Message { topic, payload: "" }, true);
+                        let discovery = topics.discovery();
+                        let mut failed = false;
+                        for topic in sent.keys().chain([&status, &discovery]) {
+                            failed |= client.publish(Message { topic, payload: "" }, true).is_err();
+                        }
+                        if failed {
+                            self.say_left_behind();
                         }
                     }
                     let _ = client.disconnect();
@@ -531,10 +571,10 @@ impl Topics {
         format!("{}/{key}/{what}", self.base)
     }
 
-    /// The lamp an order is for.
-    fn lamp_of<'a>(&self, topic: &'a str) -> Option<&'a str> {
+    /// The lamp whose topic for `what` this is.
+    fn lamp_of<'a>(&self, topic: &'a str, what: &str) -> Option<&'a str> {
         let rest = topic.strip_prefix(self.base.as_str())?;
-        rest.strip_prefix('/')?.strip_suffix("/set")
+        rest.strip_prefix('/')?.strip_suffix(what)?.strip_suffix('/')
     }
 }
 
@@ -653,7 +693,7 @@ mod tests {
         assert_eq!(one["supported_color_modes"], json!(["rgb"]));
         assert_eq!(one["effect_list"].as_array().map(Vec::len), Some(13));
         let to = one["command_topic"].as_str().expect("a topic");
-        assert_eq!(topics.lamp_of(to), Some(lamp().key().as_str()));
-        assert_eq!(topics.lamp_of("casecontrol/pc2/x/set"), None);
+        assert_eq!(topics.lamp_of(to, "set"), Some(lamp().key().as_str()));
+        assert_eq!(topics.lamp_of("casecontrol/pc2/x/set", "set"), None);
     }
 }
