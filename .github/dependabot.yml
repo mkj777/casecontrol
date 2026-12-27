@@ -1,11 +1,19 @@
 version: 2
+# One pull request a week per ecosystem instead of one per dependency: main takes only branches that are up to date, so
+# each merge sent all the others back through CI.
 updates:
   - package-ecosystem: cargo
     directory: /
     schedule:
       interval: weekly
+    groups:
+      cargo:
+        patterns: ['*']
 
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
+    groups:
+      actions:
+        patterns: ['*']
