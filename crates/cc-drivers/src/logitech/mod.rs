@@ -137,7 +137,7 @@ impl LogitechBackend {
         if !ctx.is_enabled(family::LOGITECH) {
             return Vec::new();
         }
-        let devices = match cc_hid::enumerate() {
+        let devices = match cc_hid::enumerate(|d| is_g560(d) || is_receiver(d)) {
             Ok(d) => d,
             Err(e) => {
                 tracing::warn!(target: "cc_drivers::logitech", error = %e, "HID enumeration failed");
@@ -176,13 +176,7 @@ impl LogitechBackend {
             candidates: Vec<Paired>,
         }
 
-        let is_rx = |d: &HidDeviceInfo, usage: u16| {
-            d.vid == LOGITECH_VID
-                && d.pid == RECEIVER_PID
-                && d.interface == RECEIVER_INTERFACE
-                && d.usage_page == RECEIVER_USAGE_PAGE
-                && d.usage == usage
-        };
+        let is_rx = |d: &HidDeviceInfo, usage: u16| is_receiver(d) && d.usage == usage;
 
         // Phase 1: find receivers, skip the ones whose devices are all open, scan the rest.
         let mut scanned: Vec<Scanned> = Vec::new();
@@ -325,14 +319,24 @@ impl LogitechBackend {
     }
 }
 
+fn is_receiver(d: &HidDeviceInfo) -> bool {
+    use lightspeed::*;
+
+    d.vid == LOGITECH_VID
+        && d.pid == RECEIVER_PID
+        && d.interface == RECEIVER_INTERFACE
+        && d.usage_page == RECEIVER_USAGE_PAGE
+}
+
+fn is_g560(d: &HidDeviceInfo) -> bool {
+    d.vid == LOGITECH_VID && d.pid == g560::G560_PID && d.usage_page == g560::G560_USAGE_PAGE
+}
+
 fn detect_g560(devices: &[HidDeviceInfo], ctx: &DetectContext, open: &mut Opener<'_>, out: &mut Vec<Found>) {
     use g560::*;
 
     let mut groups: Vec<(String, Vec<&HidDeviceInfo>)> = Vec::new();
-    for d in devices
-        .iter()
-        .filter(|d| d.vid == LOGITECH_VID && d.pid == G560_PID && d.usage_page == G560_USAGE_PAGE)
-    {
+    for d in devices.iter().filter(|d| is_g560(d)) {
         let key = path_key(&d.path);
         match groups.iter_mut().find(|(k, _)| *k == key) {
             Some((_, members)) => members.push(d),
@@ -358,7 +362,13 @@ fn detect_g560(devices: &[HidDeviceInfo], ctx: &DetectContext, open: &mut Opener
                 }
             };
             let mut link = Link::new(transport, DEFAULT_DEVICE_INDEX);
-            match probe(&mut link) {
+            // Once in a while an answer goes missing while other programs talk to the speaker too. The probe only
+            // reads, so it can simply be repeated.
+            let probed = match probe(&mut link) {
+                Err(DeviceError::Timeout) => probe(&mut link),
+                other => other,
+            };
+            match probed {
                 Ok(p) => {
                     let desc = describe(
                         &p,
@@ -404,6 +414,10 @@ impl Backend for LogitechBackend {
         Bus::Hid
     }
 
+    fn drives_vendor(&self, vid: u16) -> bool {
+        vid == LOGITECH_VID
+    }
+
     fn detect(&self, ctx: &DetectContext) -> Vec<Detected> {
         self.detect_typed(ctx).into_iter().map(Detected::from).collect()
     }
@@ -437,9 +451,6 @@ mod tests {
             usage_page,
             usage,
             serial: serial.map(Into::into),
-            product: None,
-            manufacturer: None,
-            release: 0,
         }
     }
 
@@ -546,13 +557,28 @@ mod tests {
         assert!(none.opened.borrow().is_empty());
     }
 
-    #[test]
-    fn g560_that_never_answers_is_reported() {
-        let fake = FakeTransport::builder()
-            .read_timeout()
+    /// A probe whose first request gets no answer.
+    fn unanswered(b: ScriptBuilder) -> ScriptBuilder {
+        b.read_timeout()
             .write(hidpp::feature_lookup_request(0xFF, 0x0001).to_vec())
             .read_timeout()
-            .build();
+    }
+
+    #[test]
+    fn g560_that_misses_an_answer_is_asked_again() {
+        let mut script = unanswered(FakeTransport::builder()).into_steps();
+        script.extend(g560::tests::probe_script().into_steps());
+        let fake = FakeTransport::new(script);
+        let fakes = Fakes::new(vec![(G560_PATH, fake.clone())]);
+        let found = LogitechBackend::new()
+            .detect_in(&g560_devices(), &DetectContext::default(), &mut |p| fakes.open(p));
+        assert!(matches!(&found[..], [Found::G560(_)]), "{found:?}");
+        fake.finish().expect("script consumed");
+    }
+
+    #[test]
+    fn g560_that_never_answers_is_reported() {
+        let fake = unanswered(unanswered(FakeTransport::builder())).build();
         let fakes = Fakes::new(vec![(G560_PATH, fake.clone())]);
         let found = LogitechBackend::new()
             .detect_in(&g560_devices(), &DetectContext::default(), &mut |p| fakes.open(p));
@@ -656,6 +682,6 @@ mod tests {
     #[test]
     fn enumeration_smoke() {
         // Enumerates only; opens nothing.
-        assert!(cc_hid::enumerate().is_ok());
+        assert!(cc_hid::enumerate(|d| is_g560(d) || is_receiver(d)).is_ok());
     }
 }

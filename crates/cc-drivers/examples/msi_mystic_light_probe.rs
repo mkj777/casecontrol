@@ -16,7 +16,7 @@ use cc_core::Controller;
 use cc_drivers::msi_mystic_light::{self as msi, MysticLight185, protocol};
 
 fn main() -> ExitCode {
-    let devices = match cc_hid::enumerate() {
+    let devices = match cc_hid::enumerate(|_| true) {
         Ok(d) => d,
         Err(e) => {
             eprintln!("HID enumeration failed: {e}");

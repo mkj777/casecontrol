@@ -13,6 +13,8 @@
 //!   a colour counts only as an intensity, its highest channel, so the direct colours (sent and recorded) of those
 //!   LEDs become white scaled by that intensity before the brightness factor applies. A takeover with the default
 //!   colour drives them at full intensity whatever the colour, so only brightness matters there.
+//! - **Effects CaseControl calculates itself** (ADR 0001 #52) are direct colours that move: every picture is
+//!   multiplied like direct colours.
 //! - **Off** (a factor of 0, i.e. device or master brightness 0; ADR 0001 #35) in a hardware mode: the device's mode
 //!   named "Off" if it has one that takes no colours, else its driver's off mode
 //!   ([`Controller::off_mode`](cc_core::Controller::off_mode)) at the lowest brightness, else black in its direct
@@ -23,10 +25,12 @@
 
 use std::collections::BTreeSet;
 use std::ops::RangeInclusive;
+use std::sync::Arc;
 
 use cc_config::DeviceSetting;
 use cc_core::{
-    ColorMode, DeviceDescription, Mode, ModeCaps, ModeState, PersistCaps, PersistLook, Rgb, average_linear,
+    ColorMode, DeviceDescription, Mode, ModeCaps, ModeState, PersistCaps, PersistLook, Play, Rgb,
+    average_linear,
 };
 
 use crate::view::SkipReason;
@@ -35,26 +39,30 @@ use crate::view::SkipReason;
 pub(crate) const FULL: u8 = 100;
 
 /// What the engine drives a device with, unscaled. Direct colours live in the slot's colour buffer.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Want {
     /// The colour buffer in direct mode.
     Direct,
     /// A hardware mode as the user set it (or as the device showed it on its own when a brightness change took it
     /// over).
     Mode(ModeState),
+    /// An effect the engine calculates. The colour buffer keeps the still colours below it.
+    Effect(Arc<Play>),
 }
 
 /// What goes to the device.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Out {
     /// A direct colour frame, one colour per LED.
     Direct(Vec<Rgb>),
     /// A hardware mode.
     Mode(ModeState),
+    /// Colour frames of this effect at this brightness (0 to 1), until something else is sent.
+    Effect(Arc<Play>, f64),
 }
 
 /// One output for a device: what is sent (`out`) and the unscaled setting the engine records once it was sent.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Output {
     /// The unscaled setting (recorded as the device's setting after the write).
     pub stored: DeviceSetting,
@@ -202,6 +210,20 @@ pub(crate) fn output_with(
                 stored: DeviceSetting::Direct { colors },
             }
         }
+        Want::Effect(play) => {
+            let stored = DeviceSetting::Effect {
+                colors: colors.to_vec(),
+                effect: play.effect().clone(),
+            };
+            let out = if factor > 0.0 {
+                Out::Effect(Arc::clone(play), factor)
+            } else if let Some(off) = off_mode.and_then(|id| off_mode_state(desc, id)) {
+                Out::Mode(off)
+            } else {
+                Out::Direct(vec![Rgb::BLACK; desc.led_count()])
+            };
+            Output { stored, out }
+        }
         Want::Mode(state) => {
             let state = &reduce_mode_colors(desc, state);
             let stored = DeviceSetting::Mode { state: state.clone() };
@@ -273,7 +295,17 @@ pub(crate) fn persist_look(
             Err(SkipReason::NotCapable)
         };
     }
+    // a device cannot store a movement of ours: it gets the colours of the effect
+    let still;
+    let out = match out {
+        Out::Effect(play, level) => {
+            still = Out::Direct(play.still(*level));
+            &still
+        }
+        other => other,
+    };
     match out {
+        Out::Effect(..) => Err(SkipReason::NotCapable),
         Out::Direct(colors) => {
             if !caps.zone_colors {
                 return Err(SkipReason::NotCapable);

@@ -18,18 +18,25 @@ Families: `msi_mystic_light` (pass JRAINBOW1/2 LED counts as arguments if they d
 
 ## App
 
-- [ ] Start: tray icon present, window opens; `--hidden` starts in tray only.
-- [ ] Devices overview lists all five devices with live previews.
-- [ ] Device view: whole-device colour, zone colour, single-LED selection (click, drag, Ctrl-click) reach the hardware live.
+- [ ] Start: the panel opens next to the clock; `--hidden` starts in the notification area only. A click on the icon opens
+      and closes it, a click beside it closes it, also with the taskbar on the second screen.
+- [ ] After a first installation the icon is on the taskbar, not behind the arrow. Hidden by the user, it stays hidden.
+- [ ] The list has all five devices in their colours; colour, effect and brightness for "Everything" reach all of them.
+- [ ] One device alone, and its single LEDs (click, drag, Ctrl-click): colours reach the hardware live.
+- [ ] A device's switch turns its light off and on again with the same colours; so does the one of "Everything".
+- [ ] Breathing for "Everything": all devices breathe together, also after an hour, and a wave runs over them in the order
+      of the list. "Each device" gives each the whole wave. A device added while it runs joins in.
+- [ ] While an effect runs: the mouse and the keyboard react as fast as ever, games do not stutter, FanControl goes on.
+- [ ] After signing out with "Save colours to the devices" the devices show the still colours of the effect.
 - [ ] Hardware mode per device (e.g. Mystic Light Rainbow wave, G560 breathing) with speed/brightness.
 - [ ] Resize JRAINBOW1/2, restart: size persists.
-- [ ] Release device: firmware lighting returns; changing a colour afterwards takes control again.
-- [ ] Profiles: save, apply, rename, delete; tray Apply profile; restart applies the last profile.
+- [ ] Release until the next change: firmware lighting returns; changing a colour afterwards takes control again.
+- [ ] Profiles: new, switch, rename, duplicate, delete; tray Apply profile; restart applies the last profile.
 - [ ] Quit (tray): every device returns to its firmware lighting.
 - [ ] Hot-plug: unplug and re-plug the Wooting and the Lightspeed receiver while running; the device disappears and
       comes back with its setting.
 - [ ] Logitech with G HUB running and with `logi_lamparray_service` running / stopped.
-- [ ] Conflicts page lists OpenRGB, SignalRGB, G HUB, LampArray, inpoutx64; End process / Stop service (UAC) work.
+- [ ] Other lighting software lists OpenRGB, SignalRGB, G HUB, LampArray, inpoutx64; closing them (UAC) works.
 - [ ] FanControl keeps reading sensors and controlling fans the whole time (no errors in its log).
 
 ## Colours across shutdown, sign-out and start (ADR 0001 #42)
@@ -82,7 +89,7 @@ Before: all devices driven by CaseControl with a distinctive profile (e.g. all r
       administrator's name and password: the switch stays off and Settings shows the full sentence about the other
       account.
 - [ ] **Both switches at once**: switch Save colours to the devices while the UAC prompt of Apply colours before
-      sign-in is open: the save switch works; only the switch whose command runs is greyed out.
+      sign-in is open: the save switch works; only the switch that is at work is greyed out.
 - [ ] **Save colours to the devices on**: the line under the switch names the devices that were not saved (expected:
       Wooting, PRO Wireless, RTX 5080 "can't store lighting"; G560 possibly "original state unknown"). Log one result
       per device. Power off completely (unplug or PSU switch for 10 s), power on, stay in the BIOS or on the sign-in
@@ -104,10 +111,11 @@ Before: all devices driven by CaseControl with a distinctive profile (e.g. all r
       `silent uninstall: the start-up task is left`; the logon task is gone; saved devices are restored.
 - [ ] **Uninstall with a switched-off family**: with Save colours to the devices on (MSI saved), switch the MSI
       detector off in Settings, uninstall: the MSI board is still restored (clean-up log lists it).
-- [ ] **Upgrade with the old setup keeps the start-up task**: with Start with Windows and Apply colours before sign-in
-      on, run the installer of a newer (or the same) version over the installed one and choose to uninstall first on
-      its reinstall page: no clean-up runs (no UAC prompt, no `uninstall clean-up` log line), both tasks still exist
-      afterwards and Settings shows both switches on; the saved device state is not restored.
+- [ ] **Setup over an installed version**: with Start with Windows and Apply colours before sign-in on, run the setup of a
+      newer (or the same) version: no clean-up runs (no UAC prompt, no `uninstall clean-up` log line), both tasks still
+      exist afterwards and Settings shows both switches on; the saved device state is not restored.
+- [ ] **Update from 0.1.4**: with 0.1.4 installed and running, "Update now" installs the native version and starts it with
+      its window; profiles, settings, hidden zones, LED counts and both tasks are as before.
 
 ## Results
 

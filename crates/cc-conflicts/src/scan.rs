@@ -106,7 +106,7 @@ pub struct Finding {
     pub vendor: String,
     /// Kind of software.
     pub category: Category,
-    /// Suite or vendor tool (decides whether it can appear in the start dialog).
+    /// Suite or vendor tool (the panel opens by itself only for suites).
     pub class: Class,
     /// Severity from the catalog.
     pub severity: Severity,

@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 
 use cc_config::{DeviceSetting, HardwareSnapshot, HardwareState};
 use cc_core::{
-    Backend, Bus, Controller, DetectContext, Detected, DeviceDescription, DeviceError, DeviceId, EngineEvent,
-    HotplugEvent, ModeState, PersistCaps, Rgb,
+    Backend, Bus, Controller, DetectContext, Detected, DeviceDescription, DeviceError, DeviceId, Effect,
+    EngineEvent, HotplugEvent, ModeState, PersistCaps, Play, Rgb,
 };
 use crossbeam_channel::{Receiver, Sender};
 use parking_lot::Mutex;
@@ -22,7 +22,7 @@ use crate::lighting::{self, FULL, Levels, Output, Want, mask_hidden_zones};
 use crate::resume::ResumeRuntime;
 use crate::view::{
     ApplyFailure, ApplyReport, DetectFailure, DeviceStatus, DeviceView, LightingView, PersistEntry,
-    PersistReport, PersistResult, ReleaseReport, ShutdownMode, SkipReason, Takeover,
+    PersistReport, PersistResult, ReleaseReport, ShutdownMode, SkipReason, Snapshot, Takeover, Was,
 };
 use crate::worker::{Command, FrameSlot, Reply, Timing, Worker};
 
@@ -123,7 +123,7 @@ impl Default for EngineConfig {
 struct Slot {
     family: String,
     generation: u64,
-    description: DeviceDescription,
+    description: Arc<DeviceDescription>,
     status: DeviceStatus,
     setting: Option<DeviceSetting>,
     colors: Vec<Rgb>,
@@ -150,10 +150,12 @@ impl Slot {
             status: self.status.clone(),
             setting: self.setting.clone(),
             colors: self.colors.clone(),
+            shows_colors: matches!(self.want, Some(Want::Direct)),
             hardware: self.hardware.clone(),
             family: self.family.clone(),
             brightness,
             takeover: self.takeover(fallback),
+            play: self.play().cloned(),
         }
     }
 
@@ -164,10 +166,10 @@ impl Slot {
             return None;
         }
         let mode_id = match &self.want {
-            Some(Want::Direct) => None,
+            Some(Want::Direct | Want::Effect(_)) => None,
             Some(Want::Mode(state)) => Some(state.mode),
             None => match self.takeover_setting(fallback)? {
-                DeviceSetting::Direct { .. } => None,
+                DeviceSetting::Direct { .. } | DeviceSetting::Effect { .. } => None,
                 DeviceSetting::Mode { state } => Some(state.mode),
             },
         };
@@ -191,6 +193,43 @@ impl Slot {
                 colors: self.colors.clone(),
             }),
             Want::Mode(state) => Some(DeviceSetting::Mode { state: state.clone() }),
+            Want::Effect(play) => Some(DeviceSetting::Effect {
+                colors: self.colors.clone(),
+                effect: play.effect().clone(),
+            }),
+        }
+    }
+
+    /// The effect of ours it shows.
+    fn play(&self) -> Option<&Arc<Play>> {
+        match &self.want {
+            Some(Want::Effect(play)) => Some(play),
+            _ => None,
+        }
+    }
+
+    /// `effect` on this device, on the part `place` of its way.
+    fn play_of(
+        &self,
+        effect: Effect,
+        dark: Option<&BTreeSet<String>>,
+        place: (f64, f64),
+        now: Instant,
+    ) -> Play {
+        let desc = &self.description;
+        let zones = desc.zones.iter();
+        let off: Vec<_> = zones
+            .filter(|z| dark.is_some_and(|d| d.contains(&z.name)))
+            .map(cc_core::Zone::range)
+            .collect();
+        Play::new(effect, desc, |i| off.iter().any(|r| r.contains(&i)), place, now)
+    }
+
+    /// What it is set to now, also when that has not gone out yet, for [`Shared::restore`].
+    fn was(&self) -> Was {
+        Was {
+            setting: self.wanted_setting().or_else(|| self.setting.clone()),
+            driven: self.is_driven(),
         }
     }
 
@@ -199,6 +238,11 @@ impl Slot {
         self.want
             .as_ref()
             .map(|want| lighting::output_with(&self.description, self.off_mode, want, &self.colors, levels))
+    }
+
+    /// Whether CaseControl drives the device: from the first setting on, before the device has it.
+    fn is_driven(&self) -> bool {
+        !self.is_faulted() && (self.want.is_some() || self.status == DeviceStatus::Active)
     }
 
     fn is_faulted(&self) -> bool {
@@ -218,7 +262,11 @@ impl Slot {
             .clone()
             .map(|s| s.fit_to(self.description.led_count()))
         {
-            Some(s @ DeviceSetting::Direct { .. }) if self.description.direct_mode.is_some() => Some(s),
+            Some(s @ (DeviceSetting::Direct { .. } | DeviceSetting::Effect { .. }))
+                if self.description.direct_mode.is_some() =>
+            {
+                Some(s)
+            }
             Some(DeviceSetting::Mode { state }) if self.description.validate_state(&state).is_ok() => {
                 Some(DeviceSetting::Mode { state })
             }
@@ -246,6 +294,11 @@ impl Slot {
                 Want::Direct
             }
             DeviceSetting::Mode { state } => Want::Mode(state),
+            DeviceSetting::Effect { colors, effect } => {
+                self.colors = colors;
+                let play = self.play_of(effect, Some(&fallback.dark), WHOLE, Instant::now());
+                Want::Effect(Arc::new(play))
+            }
         });
         true
     }
@@ -258,6 +311,9 @@ impl Slot {
         let _ = self.tx.try_send(Command::Wake);
     }
 }
+
+/// All of an effect's way.
+const WHOLE: (f64, f64) = (0.0, 1.0);
 
 /// What a takeover of one device needs besides the device itself: the default colour (for a device with neither a
 /// setting nor a hardware readback) and the device's dark zones.
@@ -316,8 +372,30 @@ impl State {
             return;
         }
         let fallback = self.fallback(id);
+        if let Some(slot) = self.devices.get_mut(id)
+            && slot.want.is_none()
+            && slot.take_over(&fallback)
+        {
+            self.keep_step(id);
+        }
+    }
+
+    /// Puts the effect device `id` was just taken over with in step with a device that already shows it.
+    fn keep_step(&mut self, id: &DeviceId) {
+        let Some(own) = self.devices.get(id).and_then(Slot::play) else {
+            return;
+        };
+        let twin = (self.devices.iter())
+            .filter(|(other, _)| *other != id)
+            .filter_map(|(_, slot)| slot.play())
+            .find(|p| p.effect() == own.effect());
+        let Some(twin) = twin else {
+            return;
+        };
+        let mut play = Play::clone(own);
+        play.follow(twin, Instant::now());
         if let Some(slot) = self.devices.get_mut(id) {
-            slot.take_over(&fallback);
+            slot.want = Some(Want::Effect(Arc::new(play)));
         }
     }
 
@@ -336,10 +414,59 @@ impl State {
                 && slot.take_over(&fallback)
             {
                 debug!(%id, "device taken over");
+                self.keep_step(&id);
                 taken.push(id);
             }
         }
         taken
+    }
+}
+
+impl State {
+    /// Gives every effect of ours its place. The devices that show the same one side by side, in the order in which the
+    /// app lists them, share its way; a device whose light is off is left out, else the effect would vanish there.
+    /// Returns the devices for which something changed. Costs nothing while no effect runs.
+    fn arrange(&mut self, now: Instant) -> Vec<DeviceId> {
+        let mut row: Vec<(usize, DeviceId, Arc<Play>)> = (self.devices.iter())
+            .filter(|(_, slot)| !slot.is_faulted())
+            .filter_map(|(id, slot)| {
+                let play = Arc::clone(slot.play()?);
+                Some((slot.description.info.kind as usize, id.clone(), play))
+            })
+            .collect();
+        row.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
+        let shares = |id: &DeviceId, play: &Play| {
+            let effect = play.effect();
+            effect.across && effect.kind.has_place() && self.device_brightness(id) > 0
+        };
+        let mut moved = Vec::new();
+        for (_, id, old) in &row {
+            let place = if shares(id, old) {
+                let same =
+                    |r: &&(usize, DeviceId, Arc<Play>)| r.2.effect() == old.effect() && shares(&r.1, &r.2);
+                let all = row.iter().filter(same).count() as f64;
+                let before = row.iter().filter(same).take_while(|r| r.1 != *id).count() as f64;
+                (before / all, 1.0 / all)
+            } else {
+                WHOLE
+            };
+            let Some(slot) = self.devices.get(id) else {
+                continue;
+            };
+            let dark = self.dark_zones.get(id);
+            let mut play = slot.play_of(old.effect().clone(), dark, place, now);
+            play.follow(old, now);
+            if play != **old {
+                moved.push((id.clone(), Arc::new(play)));
+            }
+        }
+        let ids = moved.iter().map(|(id, _)| id.clone()).collect();
+        for (id, play) in moved {
+            if let Some(slot) = self.devices.get_mut(&id) {
+                slot.want = Some(Want::Effect(play));
+            }
+        }
+        ids
     }
 }
 
@@ -351,10 +478,13 @@ fn normalized_brightness(map: BTreeMap<DeviceId, u8>) -> BTreeMap<DeviceId, u8> 
         .collect()
 }
 
+/// Hears every event; dropped once it returns `false`.
+type Listener = Box<dyn Fn(&EngineEvent) -> bool + Send>;
+
 /// State shared by the handle, the device threads and the hot-plug thread.
 pub(crate) struct Shared {
     state: Mutex<State>,
-    subscribers: Mutex<Vec<Sender<EngineEvent>>>,
+    listeners: Mutex<Vec<Listener>>,
     backends: Vec<Box<dyn Backend>>,
     frame_interval_ns: AtomicU64,
     /// Set once shutdown starts: API calls are rejected, no events go out, detection stops adding devices.
@@ -374,6 +504,10 @@ pub(crate) struct Shared {
     next_generation: AtomicU64,
     /// See [`EngineConfig::device_memory_writes`].
     device_memory_writes: bool,
+    /// See [`EngineConfig::hotplug`].
+    watch_hotplug: bool,
+    /// See [`EngineConfig::resume`].
+    watch_resume: bool,
     pub(crate) timing: Timing,
 }
 
@@ -403,7 +537,7 @@ impl Shared {
         if self.is_closed() {
             return;
         }
-        self.subscribers.lock().retain(|s| s.send(ev.clone()).is_ok());
+        self.listeners.lock().retain(|heard| heard(&ev));
     }
 
     /// Called by a worker when its device's status changes (taken or released); emits `DeviceStateChanged` when it
@@ -459,13 +593,25 @@ impl Shared {
     /// Re-sends every driven, usable device at the current brightness levels (or only `only`). Runs under the state
     /// lock, so sequence numbers and wants stay consistent with concurrent edits.
     fn refresh_locked(&self, st: &mut State, only: Option<&DeviceId>) {
+        let moved = st.arrange(Instant::now());
+        self.send_locked(st, |id| only.is_none_or(|o| o == id) || moved.contains(id));
+    }
+
+    /// Gives the effects their places anew and sends the ones that changed. For everything that can change which devices
+    /// show the same effect.
+    fn settle(&self, st: &mut State) {
+        let moved = st.arrange(Instant::now());
+        if !moved.is_empty() {
+            self.send_locked(st, |id| moved.contains(id));
+        }
+    }
+
+    fn send_locked(&self, st: &mut State, which: impl Fn(&DeviceId) -> bool) {
         let ids: Vec<DeviceId> = st
             .devices
             .iter()
             .filter(|(id, s)| {
-                only.is_none_or(|o| o == *id)
-                    && s.want.is_some()
-                    && !matches!(s.status, DeviceStatus::Faulted { .. })
+                which(id) && s.want.is_some() && !matches!(s.status, DeviceStatus::Faulted { .. })
             })
             .map(|(id, _)| id.clone())
             .collect();
@@ -496,6 +642,36 @@ impl Shared {
                 slot.push_output(seq, output);
             }
         }
+        self.settle(st);
+    }
+
+    /// Shows `effect` on device `id`, which has a direct mode, over the still `colors` (or the ones it has).
+    fn drive_effect(&self, st: &mut State, id: &DeviceId, effect: Effect, colors: Option<Vec<Rgb>>) {
+        let now = Instant::now();
+        let Some(slot) = st.devices.get(id) else {
+            return;
+        };
+        let mut play = slot.play_of(effect, st.dark_zones.get(id), WHOLE, now);
+        // in step with a device that already shows it, else on from where this one is
+        let mut twins = st.devices.values().filter_map(Slot::play);
+        if let Some(from) = twins
+            .find(|p| p.effect() == play.effect())
+            .or_else(|| slot.play())
+        {
+            play.follow(from, now);
+        }
+        if let Some(slot) = st.devices.get_mut(id) {
+            if let Some(colors) = colors {
+                slot.colors = colors;
+            }
+            // something is there to go back to
+            if slot.colors.iter().all(|c| *c == Rgb::BLACK) {
+                slot.colors = play.still(1.0);
+                slot.description.reduce_fixed_colors(&mut slot.colors);
+            }
+            slot.want = Some(Want::Effect(Arc::new(play)));
+        }
+        self.refresh_locked(st, Some(id));
     }
 
     /// Records `state` as what device `id` is driven with and returns the sequence number and output of the
@@ -505,6 +681,7 @@ impl Shared {
         let slot = st.devices.get_mut(id)?;
         slot.want = Some(Want::Mode(state.clone()));
         let output = slot.output(levels)?;
+        self.settle(st);
         Some((self.next_seq(), output.out))
     }
 
@@ -526,18 +703,22 @@ impl Shared {
         };
         let colors = remap_buffer(&slot.description, &desc, &slot.colors);
         let direct = matches!(slot.want, Some(Want::Direct));
-        if let Some(DeviceSetting::Direct { colors: c }) = &mut slot.setting {
+        if let Some(DeviceSetting::Direct { colors: c } | DeviceSetting::Effect { colors: c, .. }) =
+            &mut slot.setting
+        {
             *c = remap_buffer(&slot.description, &desc, c);
         }
         let name = desc.zones.get(zone).map(|z| (z.name.clone(), z.len));
         slot.hardware = hardware.filter(|h| desc.validate_state(h).is_ok());
-        slot.description = desc;
+        slot.description = Arc::new(desc);
         slot.colors = colors;
         if let Some((name, len)) = name {
             st.zone_sizes.entry(id.clone()).or_default().insert(name, len);
         }
         if direct || dropped {
             self.refresh_locked(&mut st, Some(id));
+        } else {
+            self.settle(&mut st);
         }
     }
 
@@ -558,6 +739,7 @@ impl Shared {
             };
             slot.status = DeviceStatus::Faulted { error: error.clone() };
             slot.resuming = false;
+            self.settle(&mut st);
         }
         self.emit(EngineEvent::DeviceFaulted {
             id: id.clone(),
@@ -565,23 +747,22 @@ impl Shared {
         });
     }
 
-    /// Runs detection on every backend (or only those on `bus`), skipping devices already under control, and starts
-    /// the new ones. New devices get their pending setting.
-    pub(crate) fn detect_new(this: &Arc<Self>, bus: Option<Bus>) {
+    /// Runs detection on every backend (or only those `arrived` can belong to), skipping devices already under
+    /// control, and starts the new ones. New devices get their pending setting.
+    pub(crate) fn detect_new(this: &Arc<Self>, arrived: Option<&HotplugEvent>) {
         let _guard = this.detect_lock.lock();
         if this.is_closed() {
             return;
         }
         let disabled = this.state.lock().disabled_families.clone();
-        let in_pass = |backend: &dyn Backend| {
-            bus.is_none_or(|b| backend.bus() == b) && !disabled.contains(backend.name())
-        };
-        let families: HashSet<&str> = this
+        let backends: Vec<&dyn Backend> = this
             .backends
             .iter()
-            .filter(|b| in_pass(b.as_ref()))
-            .map(|b| b.name())
+            .map(AsRef::as_ref)
+            .filter(|b| arrived.is_none_or(|ev| b.bus() == ev.bus && b.drives_vendor(ev.vid)))
+            .filter(|b| !disabled.contains(b.name()))
             .collect();
+        let families: HashSet<&str> = backends.iter().map(|b| b.name()).collect();
         // Faulted devices are retried: a fresh controller replaces the faulted one. The faulted controller hands its
         // device back first (best effort), so the new one does not read our own output as the device's lighting. A
         // device whose old worker did not stop in time is left for a later pass.
@@ -597,7 +778,7 @@ impl Shared {
             let st = this.state.lock();
             DetectContext {
                 setting_pending: st.pending.keys().cloned().collect(),
-                disabled_families: disabled.clone(),
+                disabled_families: disabled,
                 skip: st
                     .devices
                     .iter()
@@ -609,46 +790,54 @@ impl Shared {
                 unreleased,
             }
         };
-        // Each backend's devices are added (and get their pending setting) as soon as that backend is done, so the
-        // first backends' devices are driven while the later ones are still probed (ADR 0001 #42).
-        for backend in &this.backends {
-            if this.is_closed() {
-                return;
+        // All backends search at the same time: they talk to different devices, and one that has to wait for an answer
+        // (a mouse that is asleep) holds up no other. Each backend's devices are added and driven as soon as it is
+        // done (ADR 0001 #42).
+        std::thread::scope(|scope| {
+            let ctx = &ctx;
+            for backend in &backends {
+                let search = move || Self::detect_with(this, *backend, ctx);
+                let thread = std::thread::Builder::new().name(format!("cc-find-{}", backend.name()));
+                if let Err(e) = thread.spawn_scoped(scope, search) {
+                    warn!(backend = backend.name(), error = %e, "no thread to search with; searching here");
+                    search();
+                }
             }
-            if !in_pass(backend.as_ref()) {
-                continue;
-            }
-            let mut found = Vec::new();
-            let mut failures = Vec::new();
-            for d in backend.detect(&ctx) {
-                match d {
-                    Detected::Device(ctrl) => found.push(ctrl),
-                    Detected::Failed {
+        });
+    }
+
+    /// One backend's part of a detection pass.
+    fn detect_with(this: &Arc<Self>, backend: &dyn Backend, ctx: &DetectContext) {
+        let mut found = Vec::new();
+        let mut failures = Vec::new();
+        for d in backend.detect(ctx) {
+            match d {
+                Detected::Device(ctrl) => found.push(ctrl),
+                Detected::Failed {
+                    family,
+                    location,
+                    error,
+                } => {
+                    warn!(%family, %location, %error, "device found but could not be brought up");
+                    failures.push(DetectFailure {
                         family,
                         location,
                         error,
-                    } => {
-                        warn!(%family, %location, %error, "device found but could not be brought up");
-                        failures.push(DetectFailure {
-                            family,
-                            location,
-                            error,
-                        });
-                    }
+                    });
                 }
             }
-            if !failures.is_empty() {
-                let mut st = this.state.lock();
-                st.failures.extend(failures);
-                let excess = st.failures.len().saturating_sub(MAX_FAILURES);
-                st.failures.drain(..excess);
+        }
+        if !failures.is_empty() {
+            let mut st = this.state.lock();
+            st.failures.extend(failures);
+            let excess = st.failures.len().saturating_sub(MAX_FAILURES);
+            st.failures.drain(..excess);
+        }
+        for ctrl in found {
+            if this.is_closed() {
+                return;
             }
-            for ctrl in found {
-                if this.is_closed() {
-                    return;
-                }
-                Self::add_device(this, backend.name().to_string(), ctrl);
-            }
+            Self::add_device(this, backend.name().to_string(), ctrl);
         }
     }
 
@@ -835,7 +1024,7 @@ impl Shared {
             family,
             generation,
             colors,
-            description,
+            description: Arc::new(description),
             status: DeviceStatus::Released,
             setting: None,
             hardware,
@@ -944,6 +1133,10 @@ impl Shared {
                 check_has_direct(&slot.description)?;
                 self.drive_direct(&mut st, id, colors);
             }
+            DeviceSetting::Effect { colors, effect } => {
+                check_has_direct(&slot.description)?;
+                self.drive_effect(&mut st, id, effect, Some(colors));
+            }
             DeviceSetting::Mode { state } => {
                 slot.description
                     .validate_state(&state)
@@ -1042,6 +1235,7 @@ impl Shared {
                 }
                 st.removed.insert(id.clone(), (Instant::now(), setting));
             }
+            self.settle(&mut st);
             slot
         };
         info!(%id, "device removed");
@@ -1124,6 +1318,21 @@ impl Shared {
             )));
         }
         self.drive_direct(&mut st, id, colors);
+        Ok(())
+    }
+
+    fn set_effect(&self, id: &DeviceId, effect: Effect, colors: Option<Vec<Rgb>>) -> Result<(), EngineError> {
+        if self.is_closed() {
+            return Err(EngineError::ShutDown);
+        }
+        let mut st = self.state.lock();
+        let slot = st
+            .devices
+            .get(id)
+            .ok_or_else(|| EngineError::UnknownDevice(id.clone()))?;
+        slot.check_usable()?;
+        check_has_direct(&slot.description)?;
+        self.drive_effect(&mut st, id, effect, colors);
         Ok(())
     }
 
@@ -1235,11 +1444,6 @@ impl Shared {
             let output = slot.output(levels).ok_or_else(|| {
                 EngineError::InvalidArgument("the device is not driven; there is nothing to save".into())
             })?;
-            if !matches!(output.out, lighting::Out::Mode(_)) {
-                return Err(EngineError::InvalidArgument(
-                    "only a hardware mode can be saved by hand; the device shows direct colours".into(),
-                ));
-            }
             lighting::persist_look(
                 &slot.description,
                 st.dark_zones.get(id),
@@ -1280,6 +1484,7 @@ impl Shared {
             if let Some(slot) = st.devices.get_mut(id) {
                 slot.want = None;
             }
+            self.settle(&mut st);
             self.next_seq()
         };
         self.acked(id, tx, move |reply| Command::Release { seq, reply })
@@ -1351,7 +1556,7 @@ impl Shared {
             devices, dark_zones, ..
         } = &mut *st;
         for (id, slot) in devices.iter_mut() {
-            if slot.is_faulted() || slot.want != Some(Want::Direct) {
+            if slot.is_faulted() || !matches!(slot.want, Some(Want::Direct)) {
                 continue;
             }
             let Some(dark) = dark_zones.get(id) else {
@@ -1367,6 +1572,7 @@ impl Shared {
         if self.is_closed() {
             return;
         }
+        self.settle(&mut st);
         for id in changed {
             debug!(%id, "dark zones changed; re-sending the device");
             self.refresh_locked(&mut st, Some(&id));
@@ -1424,7 +1630,7 @@ impl Shared {
             .devices
             .iter()
             .filter(|(_, s)| !s.is_faulted())
-            .map(|(id, s)| (id.clone(), s.want.is_some() || s.status == DeviceStatus::Active))
+            .map(|(id, s)| (id.clone(), s.is_driven()))
             .collect();
         let mut report = ReleaseReport::default();
         for (id, driven) in ids {
@@ -1452,7 +1658,62 @@ impl Shared {
         match setting.fit_to(led_count) {
             DeviceSetting::Direct { colors } => self.set_direct(id, colors),
             DeviceSetting::Mode { state } => self.set_mode(id, state),
+            DeviceSetting::Effect { colors, effect } => self.set_effect(id, effect, Some(colors)),
         }
+    }
+
+    /// See [`EngineHandle::snapshot`].
+    fn snapshot(&self) -> Snapshot {
+        let st = self.state.lock();
+        let known = st.devices.iter().filter(|(id, _)| !st.excluded.contains(*id));
+        Snapshot {
+            devices: known.map(|(id, slot)| (id.clone(), slot.was())).collect(),
+            brightness: st.brightness.clone(),
+            master: st.master,
+        }
+    }
+
+    /// See [`EngineHandle::restore`].
+    fn restore(&self, to: &Snapshot) -> ApplyReport {
+        let mut report = ApplyReport::default();
+        if self.is_closed() {
+            return report;
+        }
+        let changed: Vec<_> = {
+            let mut st = self.state.lock();
+            let before: Vec<_> = st.devices.keys().map(|id| (id.clone(), st.levels(id))).collect();
+            st.master = to.master;
+            st.brightness.clone_from(&to.brightness);
+            for (id, levels) in before {
+                if st.levels(&id) != levels {
+                    self.refresh_locked(&mut st, Some(&id));
+                }
+            }
+            let differs = |id: &DeviceId, was: &Was| {
+                let slot = st.devices.get(id).filter(|s| !s.is_faulted());
+                !st.excluded.contains(id) && slot.is_some_and(|s| s.was() != *was)
+            };
+            to.devices.iter().filter(|(id, was)| differs(id, was)).collect()
+        };
+        for (id, was) in changed {
+            let done = match &was.setting {
+                Some(setting) if was.driven => self.apply_one(id, setting.clone()),
+                // the release is over when it returns, so nothing older sets what the device is remembered with
+                setting => self.release(id).map(|()| {
+                    if let Some(slot) = self.state.lock().devices.get_mut(id) {
+                        slot.setting.clone_from(setting);
+                    }
+                }),
+            };
+            match done {
+                Ok(()) => report.applied.push(id.clone()),
+                Err(e) => report.failed.push(ApplyFailure {
+                    id: id.clone(),
+                    error: e.to_string(),
+                }),
+            }
+        }
+        report
     }
 
     /// Stops a removed slot's worker within `timeout`; with `release`, the worker releases the device first if it
@@ -1693,7 +1954,7 @@ impl Shared {
             }
         }
         drop(guard);
-        self.subscribers.lock().clear();
+        self.listeners.lock().clear();
         info!(devices = n, ?mode, elapsed = ?start.elapsed(), "engine shut down");
     }
 
@@ -1981,28 +2242,36 @@ impl fmt::Debug for EngineHandle {
 }
 
 /// Starts the engine: runs detection synchronously, starts one thread per device and, if `cfg.hotplug`, watches HID
-/// arrivals and removals.
+/// arrivals and removals. [`open`] and [`EngineHandle::begin`] in one.
 pub fn start(cfg: EngineConfig, backends: Vec<Box<dyn Backend>>) -> Result<EngineHandle, EngineError> {
-    let source: Option<Box<dyn HotplugSource>> = if cfg.hotplug {
-        Some(Box::new(crate::hotplug::HidHotplugSource))
-    } else {
-        None
-    };
-    let resume = cfg.resume;
-    let handle = start_with(cfg, backends, source, Timing::default())?;
-    if resume {
-        let rt = ResumeRuntime::start(handle.shared());
-        *handle.shared().resume.lock() = rt;
-    }
+    let handle = open(cfg, backends)?;
+    handle.begin();
     Ok(handle)
+}
+
+/// An engine that has not looked for devices yet. Everything works on it; its devices appear (as
+/// [`EngineEvent::DeviceAdded`]) while [`EngineHandle::begin`] finds them, so an app can show itself first.
+pub fn open(cfg: EngineConfig, backends: Vec<Box<dyn Backend>>) -> Result<EngineHandle, EngineError> {
+    open_with(cfg, backends, Timing::default())
 }
 
 /// [`start`] with an explicit hot-plug source and timing (tests inject both). `cfg.hotplug` and `cfg.resume` are
 /// ignored; tests call [`EngineHandle::reassert`] directly.
+#[cfg(test)]
 pub(crate) fn start_with(
     cfg: EngineConfig,
     backends: Vec<Box<dyn Backend>>,
     hotplug: Option<Box<dyn HotplugSource>>,
+    timing: Timing,
+) -> Result<EngineHandle, EngineError> {
+    let handle = open_with(cfg, backends, timing)?;
+    handle.look(hotplug);
+    Ok(handle)
+}
+
+fn open_with(
+    cfg: EngineConfig,
+    backends: Vec<Box<dyn Backend>>,
     timing: Timing,
 ) -> Result<EngineHandle, EngineError> {
     if !FPS_RANGE.contains(&cfg.frame_rate) {
@@ -2025,7 +2294,7 @@ pub(crate) fn start_with(
             default_color: cfg.default_color,
             dark_zones: cfg.dark_zones,
         }),
-        subscribers: Mutex::new(Vec::new()),
+        listeners: Mutex::new(Vec::new()),
         backends,
         frame_interval_ns: AtomicU64::new(interval_ns(cfg.frame_rate)),
         closed: AtomicBool::new(false),
@@ -2038,14 +2307,10 @@ pub(crate) fn start_with(
         hardware_state: Mutex::new(cfg.hardware_state),
         next_generation: AtomicU64::new(0),
         device_memory_writes: cfg.device_memory_writes,
+        watch_hotplug: cfg.hotplug,
+        watch_resume: cfg.resume,
         timing,
     });
-    Shared::detect_new(&shared, None);
-    if let Some(source) = hotplug {
-        let rt = HotplugRuntime::start(source, &shared);
-        *shared.hotplug.lock() = rt;
-    }
-    info!(devices = shared.state.lock().devices.len(), "engine started");
     Ok(EngineHandle {
         guard: Arc::new(Guard { shared }),
     })
@@ -2054,6 +2319,48 @@ pub(crate) fn start_with(
 impl EngineHandle {
     pub(crate) fn shared(&self) -> &Arc<Shared> {
         &self.guard.shared
+    }
+
+    /// Looks for devices, in this thread, and then watches for arrivals, removals and resumes as configured. Call it
+    /// once, after [`open`].
+    pub fn begin(&self) {
+        let source = self
+            .shared()
+            .watch_hotplug
+            .then(|| Box::new(crate::hotplug::HidHotplugSource) as Box<dyn HotplugSource>);
+        self.look(source);
+        let shared = self.shared();
+        if shared.watch_resume
+            && !shared.is_closed()
+            && let Some(rt) = ResumeRuntime::start(shared)
+        {
+            // Shutdown sets `closed` before it takes what is here.
+            let mut slot = shared.resume.lock();
+            if shared.is_closed() {
+                drop(slot);
+                rt.stop();
+            } else {
+                *slot = Some(rt);
+            }
+        }
+    }
+
+    fn look(&self, hotplug: Option<Box<dyn HotplugSource>>) {
+        let shared = self.shared();
+        Shared::detect_new(shared, None);
+        if let Some(source) = hotplug
+            && !shared.is_closed()
+            && let Some(rt) = HotplugRuntime::start(source, shared)
+        {
+            let mut slot = shared.hotplug.lock();
+            if shared.is_closed() {
+                drop(slot);
+                rt.stop_within(Duration::from_millis(100));
+            } else {
+                *slot = Some(rt);
+            }
+        }
+        info!(devices = shared.state.lock().devices.len(), "engine started");
     }
 
     /// Every controlled device, sorted by kind, then name (then id).
@@ -2073,6 +2380,17 @@ impl EngineHandle {
         st.devices.get(id).map(|s| st.view(id, s))
     }
 
+    /// Whether CaseControl drives the device, from the first setting on: its status stays `Released` until the device
+    /// has been sent something. `false` for a faulted one.
+    pub fn is_driven(&self, id: &DeviceId) -> bool {
+        self.shared()
+            .state
+            .lock()
+            .devices
+            .get(id)
+            .is_some_and(Slot::is_driven)
+    }
+
     /// Devices backends found but could not bring up (most recent last, bounded).
     pub fn failures(&self) -> Vec<DetectFailure> {
         self.shared().state.lock().failures.clone()
@@ -2082,6 +2400,13 @@ impl EngineHandle {
     /// always the latest. Re-takes control after a release.
     pub fn set_direct(&self, id: &DeviceId, colors: Vec<Rgb>) -> Result<(), EngineError> {
         self.shared().set_direct(id, colors)
+    }
+
+    /// Shows an effect the engine calculates (ADR 0001 #52) until something else is set. The device needs a direct mode.
+    /// Its still colours stay below the effect. Devices with the same effect are in step, and share its way if it runs
+    /// across them. Returns at once.
+    pub fn set_effect(&self, id: &DeviceId, effect: Effect) -> Result<(), EngineError> {
+        self.shared().set_effect(id, effect, None)
     }
 
     /// Writes `colors` into zone `zone` of the device's buffer and shows the buffer; coalesced like
@@ -2101,11 +2426,11 @@ impl EngineHandle {
         self.shared().resize_zone(id, zone, len)
     }
 
-    /// Saves the hardware mode the device is driven with (at the current brightness) to its own memory; waits for
-    /// the device. Only on explicit user request. It goes through the same machinery as
-    /// [`persist_all`](Self::persist_all): the backup of the original saved state is stored first, the driver's
+    /// Saves what the device is driven with (at the current brightness) to its own memory; waits for the device. Only
+    /// on explicit user request. It goes through the same machinery as [`persist_all`](Self::persist_all): direct
+    /// colours are saved as one colour per zone, the backup of the original saved state is stored first, the driver's
     /// gates and verification apply, the daily cap counts it and the fingerprint is updated. Refused while the device
-    /// shows direct colours or is not driven ([`EngineError::InvalidArgument`]), for a driver that cannot save
+    /// is not driven ([`EngineError::InvalidArgument`]), for a driver that cannot save
     /// ([`EngineError::Device`] with `Unsupported`), and when the save did not happen ([`EngineError::NotSaved`]: no
     /// backup, daily cap, device-memory writes off, a refused gate). [`EngineError::Timeout`]: no answer in time; the
     /// save may still complete.
@@ -2179,6 +2504,20 @@ impl EngineHandle {
                     .map(|set| (id.clone(), set))
             })
             .collect()
+    }
+
+    /// What every connected device that is not excluded is set to, and every brightness, to go back to it with
+    /// [`restore`](Self::restore).
+    pub fn snapshot(&self) -> Snapshot {
+        self.shared().snapshot()
+    }
+
+    /// Goes back to `to`: brightness first, then every device that is set to something else than it was. A device the
+    /// engine did not drive then is released and remembered with the setting it had, or with none. Devices that came
+    /// since, or are excluded or faulted now, are left alone, and settings that wait for absent devices go on
+    /// waiting. The report lists the devices that were changed. Waits for the devices.
+    pub fn restore(&self, to: &Snapshot) -> ApplyReport {
+        self.shared().restore(to)
     }
 
     /// Sets device `id`'s brightness in percent (clamped to 100) and sends the device at the new level (ADR 0001
@@ -2295,10 +2634,16 @@ impl EngineHandle {
     /// A new receiver of every [`EngineEvent`] from now on. Receivers that are dropped are forgotten.
     pub fn subscribe(&self) -> Receiver<EngineEvent> {
         let (tx, rx) = crossbeam_channel::unbounded();
-        if !self.shared().is_closed() {
-            self.shared().subscribers.lock().push(tx);
-        }
+        self.listen(move |ev| tx.send(ev.clone()).is_ok());
         rx
+    }
+
+    /// Calls `heard` for every event from now on, in the thread where it happens, until it returns `false` or the
+    /// engine is shut down. It must return at once and must not call the engine.
+    pub fn listen(&self, heard: impl Fn(&EngineEvent) -> bool + Send + 'static) {
+        if !self.shared().is_closed() {
+            self.shared().listeners.lock().push(Box::new(heard));
+        }
     }
 
     /// Stops hot-plug, releases every Active device (each within its share of `timeout`), joins the device threads

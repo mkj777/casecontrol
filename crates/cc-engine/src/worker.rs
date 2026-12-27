@@ -11,6 +11,11 @@
 //! frames; a mode output equal to the one the device already shows is not sent again, so a mode without a brightness
 //! parameter does not restart its effect on every brightness step.
 //!
+//! Effects (ADR 0001 #52): after an [`Out::Effect`] the worker calculates and sends the pictures itself, at most one per
+//! frame interval, until something else goes out. Every worker takes the time from the same clock, so the devices are in
+//! step. A picture equal to the last one is not sent, and a device that takes long for one gets fewer, so that it is
+//! never busy for more than a quarter of the time. A stop that keeps the colours leaves the effect's still colours.
+//!
 //! Status: a device starts released (it shows its own lighting) and becomes active with the first output that goes
 //! out; an explicit release makes it released again. The worker reports both changes to the engine, which emits
 //! `DeviceStateChanged`.
@@ -39,7 +44,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use cc_core::{Controller, DeviceError, DeviceId, ModeState, PersistLook, PersistOutcome};
+use cc_core::{Controller, DeviceError, DeviceId, ModeState, PersistLook, PersistOutcome, Play, Rgb};
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, TryRecvError};
 use parking_lot::Mutex;
 use tracing::{debug, info, warn};
@@ -117,8 +122,6 @@ pub(crate) struct Timing {
     pub backoff_max: Duration,
     /// Consecutive failures that fault a device.
     pub max_failures: u32,
-    /// How often the hot-plug thread checks for shutdown.
-    pub hotplug_poll: Duration,
     /// Resume notifications closer together than this start only one reassert (a wake usually sends two).
     pub resume_debounce: Duration,
     /// Wait after a resume before the first write, so USB devices can come back.
@@ -141,7 +144,6 @@ impl Default for Timing {
             backoff_base: Duration::from_millis(50),
             backoff_max: Duration::from_secs(5),
             max_failures: 10,
-            hotplug_poll: Duration::from_millis(100),
             resume_debounce: Duration::from_secs(5),
             resume_settle: Duration::from_secs(1),
             resume_retry: Duration::from_secs(5),
@@ -171,6 +173,14 @@ enum Local {
     Faulted,
 }
 
+/// The effect a device shows.
+struct Moving {
+    play: Arc<Play>,
+    level: f64,
+    /// The picture the device has.
+    shown: Vec<Rgb>,
+}
+
 /// State owned by one worker thread.
 pub(crate) struct Worker {
     id: DeviceId,
@@ -184,6 +194,9 @@ pub(crate) struct Worker {
     dirty: Option<Frame>,
     /// The mode the device was last sent and still shows (cleared by a colour frame or a release).
     shown_mode: Option<ModeState>,
+    moving: Option<Moving>,
+    /// How long the device takes for a picture of an effect, on average.
+    cost: Duration,
     /// The device was not handed back since it was opened or last written to (also a write that failed, which may
     /// have taken effect), so stopping releases it. True from the start, as before the status became truthful:
     /// drivers make a release of an untouched device a no-op, except where the reference resets on purpose
@@ -224,6 +237,8 @@ impl Worker {
             fault_reason: String::new(),
             dirty: None,
             shown_mode: None,
+            moving: None,
+            cost: Duration::ZERO,
             needs_release: true,
             marked: false,
             last_seq: 0,
@@ -252,8 +267,7 @@ impl Worker {
                     Err(TryRecvError::Disconnected) => break 'outer,
                 }
             }
-            self.take_frame();
-            self.do_due_work(Instant::now());
+            self.work(Instant::now());
             let msg = match self.next_deadline() {
                 Some(deadline) => self.rx.recv_deadline(deadline),
                 None => self.rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
@@ -269,6 +283,12 @@ impl Worker {
             }
         }
         debug!(id = %self.id, "device thread stopped");
+    }
+
+    /// Takes the newest frame and does what is due at `now`.
+    pub(crate) fn work(&mut self, now: Instant) {
+        self.take_frame();
+        self.do_due_work(now);
     }
 
     fn take_frame(&mut self) {
@@ -298,10 +318,12 @@ impl Worker {
         self.retry_at
     }
 
-    fn frame_due(&self) -> Option<Instant> {
+    /// When the pending frame may go out: paced by the frame rate and later after an error, else at once, which is
+    /// the caller's `now`. The clock read here would already be past that, and the frame never due.
+    fn frame_due(&self, now: Instant) -> Option<Instant> {
         self.dirty.as_ref()?;
         let paced = self.last_frame.map(|t| t + self.shared.frame_interval());
-        max_opt(paced, self.not_before()).or(Some(Instant::now()))
+        max_opt(paced, self.not_before()).or(Some(now))
     }
 
     fn keepalive_due(&self) -> Option<Instant> {
@@ -318,7 +340,37 @@ impl Worker {
         if self.local == Local::Faulted {
             return None;
         }
-        min_opt(self.frame_due(), self.keepalive_due())
+        let due = min_opt(self.frame_due(Instant::now()), self.move_due());
+        min_opt(due, self.keepalive_due())
+    }
+
+    /// When the effect's next picture may go out.
+    fn move_due(&self) -> Option<Instant> {
+        if self.local != Local::Active || self.reset || self.moving.is_none() {
+            return None;
+        }
+        let pause = self.shared.frame_interval().max(4 * self.cost);
+        max_opt(self.last_frame.map(|t| t + pause), self.not_before())
+    }
+
+    /// Sends the effect's picture of this moment.
+    fn next_picture(&mut self, now: Instant) {
+        let Some(moving) = &mut self.moving else {
+            return;
+        };
+        self.last_frame = Some(now);
+        let colors = picture(self.ctrl.as_ref(), &moving.play, now, moving.level);
+        // after a resize the engine sends the effect anew
+        if colors == moving.shown || colors.len() != self.ctrl.description().led_count() {
+            return;
+        }
+        let r = self.ctrl.set_direct(&colors);
+        self.cost = (3 * self.cost + now.elapsed()) / 4;
+        match &r {
+            Ok(()) => moving.shown = colors,
+            Err(e) => warn!(id = %self.id, error = %e, "a picture of the effect was not written"),
+        }
+        self.record(&r);
     }
 
     fn do_due_work(&mut self, now: Instant) {
@@ -326,10 +378,13 @@ impl Worker {
             self.dirty = None;
             return;
         }
-        if self.frame_due().is_some_and(|due| now >= due)
+        if self.frame_due(now).is_some_and(|due| now >= due)
             && let Some(frame) = self.dirty.take()
         {
             self.send_frame(frame, now);
+        }
+        if self.move_due().is_some_and(|due| now >= due) {
+            self.next_picture(now);
         }
         if self.local == Local::Active
             && self.keepalive_due().is_some_and(|due| now >= due)
@@ -427,17 +482,28 @@ impl Worker {
     fn send_out(&mut self, out: &Out) -> Result<(), DeviceError> {
         self.needs_release = true;
         self.mark_written();
-        let r = match out {
-            Out::Direct(colors) => self.ctrl.set_direct(colors),
-            Out::Mode(state) => self.ctrl.set_mode(state),
-        };
-        if r.is_ok() {
-            self.shown_mode = match out {
-                Out::Direct(_) => None,
-                Out::Mode(state) => Some(state.clone()),
-            };
+        self.moving = None;
+        match out {
+            Out::Direct(colors) => {
+                self.ctrl.set_direct(colors)?;
+                self.shown_mode = None;
+            }
+            Out::Mode(state) => {
+                self.ctrl.set_mode(state)?;
+                self.shown_mode = Some(state.clone());
+            }
+            Out::Effect(play, level) => {
+                let shown = picture(self.ctrl.as_ref(), play, Instant::now(), *level);
+                self.ctrl.set_direct(&shown)?;
+                self.shown_mode = None;
+                self.moving = Some(Moving {
+                    play: Arc::clone(play),
+                    level: *level,
+                    shown,
+                });
+            }
         }
-        r
+        Ok(())
     }
 
     /// A write succeeded: the device is (again) under software control.
@@ -603,6 +669,12 @@ impl Worker {
         if let Some(frame) = self.dirty.take() {
             debug!(id = %self.id, "flushing the latest output before stopping");
             self.send_frame(frame, Instant::now());
+        }
+        // nobody moves the light any more, and the moment it stops at may be a dark one
+        if let Some(moving) = self.moving.take()
+            && let Err(e) = self.ctrl.set_direct(&moving.play.still(moving.level))
+        {
+            warn!(id = %self.id, error = %e, "the still colours of the effect were not written");
         }
     }
 
@@ -848,6 +920,7 @@ impl Worker {
     fn mark_released(&mut self) {
         self.local = Local::Released;
         self.shown_mode = None;
+        self.moving = None;
         self.next_keepalive = None;
         self.shared
             .set_hardware(&self.id, self.generation, self.ctrl.hardware_mode());
@@ -867,6 +940,13 @@ impl Worker {
         }
         r
     }
+}
+
+/// The picture of `play` at `now` as the device can show it.
+fn picture(ctrl: &dyn Controller, play: &Play, now: Instant, level: f64) -> Vec<Rgb> {
+    let mut colors = play.colors(now, level);
+    ctrl.description().reduce_fixed_colors(&mut colors);
+    colors
 }
 
 fn max_opt(a: Option<Instant>, b: Option<Instant>) -> Option<Instant> {

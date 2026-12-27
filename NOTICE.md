@@ -31,7 +31,8 @@ copying its code.
 
 ## Lucide
 
-The icons in the app are [Lucide](https://lucide.dev) icons, from the npm package `@lucide/vue`. Its licence file:
+The icons in the app are [Lucide](https://lucide.dev) icons (version 1.84.0); their shapes are in
+`crates/cc-ui/src/icons.rs`. The licence of Lucide:
 
 > ISC License
 >
@@ -77,4 +78,5 @@ The icons in the app are [Lucide](https://lucide.dev) icons, from the npm packag
 > OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 > SOFTWARE.
 
-Third-party Rust crates and npm packages keep their own licences; `deny.toml` lists the allowed ones.
+Third-party Rust crates keep their own licences; `deny.toml` lists the allowed ones. The installer is built with
+[NSIS](https://nsis.sourceforge.io) (zlib/libpng licence).

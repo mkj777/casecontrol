@@ -1,8 +1,7 @@
 # cargo-deny configuration (https://embarkstudios.github.io/cargo-deny/). Run with `cargo deny check`.
 
 [graph]
-# CaseControl ships for Windows x64 only. Restricting the graph keeps mobile/Linux/macOS-only crates
-# (e.g. Tauri's reqwest dependency on Android/iOS, GTK on Linux) out of every check.
+# CaseControl ships for Windows x64 only. Restricting the graph keeps crates for other systems out of every check.
 targets = ["x86_64-pc-windows-msvc"]
 all-features = false
 
@@ -18,12 +17,9 @@ ignore = []
 allow = [
     "MIT",
     "Apache-2.0",
-    "BSD-3-Clause",
     "Zlib",
     "Unicode-3.0",
     "MPL-2.0",
-    "CC0-1.0",
-    "0BSD",
     "GPL-2.0-or-later",
 ]
 confidence-threshold = 0.8
@@ -32,11 +28,11 @@ confidence-threshold = 0.8
 multiple-versions = "allow"
 wildcards = "deny"
 allow-wildcard-paths = true
-# No network access (ADR 0001 #13): HTTP client crates must never enter the Windows build. The one exception is the
-# Tauri updater plugin (ADR 0001 #39): `wrappers` lets reqwest in only as its direct dependency, so any other crate
-# that pulls in reqwest still fails the check.
+# No network access except the updater (ADR 0001 #13, #39), which asks Windows itself (`cc_system::http`). So no crate
+# may bring an HTTP client along.
 deny = [
-    { crate = "reqwest", wrappers = ["tauri-plugin-updater"], reason = "no network access except the updater (ADR 0001 #13, #39)" },
+    { crate = "reqwest", reason = "no network access (ADR 0001 #13)" },
+    { crate = "hyper", reason = "no network access (ADR 0001 #13)" },
     { crate = "ureq", reason = "no network access (ADR 0001 #13)" },
     { crate = "curl", reason = "no network access (ADR 0001 #13)" },
     { crate = "isahc", reason = "no network access (ADR 0001 #13)" },

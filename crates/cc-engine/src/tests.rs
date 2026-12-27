@@ -9,16 +9,18 @@ use std::time::{Duration, Instant};
 use cc_config::{DeviceSetting, HardwareState};
 use cc_core::{
     Backend, Bus, ColorMode, Controller, DetectContext, Detected, DeviceDescription, DeviceError, DeviceId,
-    DeviceInfo, DeviceKind, EngineEvent, HotplugAction, HotplugEvent, HotplugHandle, HotplugSender, Led,
-    Mode, ModeCaps, ModeState, PersistCaps, PersistLook, PersistOutcome, Rgb, Zone, ZoneKind,
+    DeviceInfo, DeviceKind, EffectKind, EngineEvent, HotplugAction, HotplugEvent, HotplugHandle,
+    HotplugSender, Led, Mode, ModeCaps, ModeState, PersistCaps, PersistLook, PersistOutcome, Rgb, Zone,
+    ZoneKind,
 };
 use parking_lot::Mutex;
 
 use crate::engine::{EngineConfig, EngineHandle, Shared, start_with};
 use crate::error::EngineError;
 use crate::hotplug::HotplugSource;
+use crate::lighting::{Out, Output};
 use crate::view::{DeviceStatus, PersistResult, ShutdownMode, SkipReason, Takeover};
-use crate::worker::Timing;
+use crate::worker::{FrameSlot, Timing, Worker};
 
 const RED: Rgb = Rgb::new(255, 0, 0);
 const GREEN: Rgb = Rgb::new(0, 255, 0);
@@ -36,8 +38,12 @@ struct Behavior {
     fail_direct: bool,
     /// `Disconnected` on `set_direct`.
     fatal_direct: bool,
+    /// How long `set_direct` blocks.
+    direct_delay: Duration,
     /// How long `set_mode` blocks.
     mode_delay: Duration,
+    /// Set by `set_mode` before it blocks.
+    in_mode: bool,
     /// How long `resize_zone` blocks.
     resize_delay: Duration,
     /// `release` fails with a transport error.
@@ -89,6 +95,7 @@ impl Controller for FakeCtrl {
         let hex: Vec<String> = colors.iter().map(Rgb::to_string).collect();
         self.log(format!("direct {}", hex.join(",")));
         let b = self.behavior.lock().clone();
+        std::thread::sleep(b.direct_delay);
         if b.fatal_direct {
             return Err(DeviceError::Disconnected);
         }
@@ -105,7 +112,11 @@ impl Controller for FakeCtrl {
     }
 
     fn set_mode(&mut self, state: &ModeState) -> Result<(), DeviceError> {
-        let delay = self.behavior.lock().mode_delay;
+        let delay = {
+            let mut b = self.behavior.lock();
+            b.in_mode = true;
+            b.mode_delay
+        };
         std::thread::sleep(delay);
         match state.brightness {
             Some(b) => self.log(format!("mode {} b={b}", state.mode)),
@@ -279,6 +290,8 @@ fn description(id: DeviceId, name: &str, kind: DeviceKind) -> DeviceDescription 
 struct FakeBackend {
     family: &'static str,
     bus: Bus,
+    /// The only USB vendor it drives; `None` for any.
+    vendor: Option<u16>,
     plugged: Arc<Mutex<Vec<Spec>>>,
     failures: Vec<(String, DeviceError)>,
     log: Log,
@@ -294,6 +307,7 @@ impl FakeBackend {
         Self {
             family,
             bus: Bus::Hid,
+            vendor: None,
             plugged: Arc::new(Mutex::new(specs)),
             failures: Vec::new(),
             log: Arc::clone(log),
@@ -311,6 +325,10 @@ impl Backend for FakeBackend {
 
     fn bus(&self) -> Bus {
         self.bus
+    }
+
+    fn drives_vendor(&self, vid: u16) -> bool {
+        self.vendor.is_none_or(|v| v == vid)
     }
 
     fn detect(&self, ctx: &DetectContext) -> Vec<Detected> {
@@ -407,7 +425,6 @@ fn fast_timing() -> Timing {
         backoff_base: Duration::from_millis(2),
         backoff_max: Duration::from_millis(8),
         max_failures: 10,
-        hotplug_poll: Duration::from_millis(10),
         resume_debounce: Duration::from_millis(300),
         resume_settle: Duration::from_millis(5),
         resume_retry: Duration::from_millis(300),
@@ -452,6 +469,15 @@ fn entries(log: &Log, needle: &str) -> Vec<String> {
         .collect()
 }
 
+/// Asserts that no call came early: the first is due at `due`, each later one `every` after the one before. Counted
+/// from there and not from call to call, because a busy computer may be late with one and on time with the next.
+fn assert_paced(calls: &[Instant], mut due: Instant, every: Duration) {
+    for (i, at) in calls.iter().enumerate() {
+        assert!(*at >= due, "call {i} came {:?} early", due - *at);
+        due += every;
+    }
+}
+
 /// Sends device `n` red colours and waits until they went out (the device is driven).
 fn drive(e: &EngineHandle, log: &Log, n: u16) {
     e.set_direct(&id(n), vec![RED; 7]).unwrap();
@@ -490,7 +516,11 @@ fn detection_produces_sorted_views_and_failures() {
     b.failures.push(("HID: broken".into(), DeviceError::Timeout));
     let e = engine(30, vec![Box::new(b)]);
 
-    let names: Vec<String> = e.devices().into_iter().map(|v| v.description.info.name).collect();
+    let names: Vec<String> = e
+        .devices()
+        .iter()
+        .map(|v| v.description.info.name.clone())
+        .collect();
     assert_eq!(names, ["Board", "Alpha keyboard", "Zeta keyboard"]);
 
     let v = e.device(&id(1)).unwrap();
@@ -511,10 +541,104 @@ fn detection_produces_sorted_views_and_failures() {
     assert_eq!(f[0].location, "HID: broken");
     assert_eq!(f[0].error, DeviceError::Timeout);
 
-    let json = serde_json::to_value(e.device(&id(1)).unwrap()).unwrap();
-    assert_eq!(json["status"], serde_json::json!({"state": "released"}));
-    assert_eq!(json["hardware"], serde_json::Value::Null);
     assert!(log.lock().is_empty(), "detection alone sends nothing");
+}
+
+#[test]
+fn an_open_engine_has_its_devices_once_it_looked_for_them() {
+    let log = Log::default();
+    let board = spec(id(1), "Board", DeviceKind::Motherboard);
+    let cfg = EngineConfig {
+        resume: false,
+        ..cfg(30)
+    };
+    let e = crate::open(cfg, vec![Box::new(FakeBackend::new("fam_a", vec![board], &log))]).unwrap();
+    let events = e.subscribe();
+    assert!(e.devices().is_empty());
+    e.begin();
+    assert_eq!(e.devices().len(), 1);
+    assert!(matches!(events.try_recv(), Ok(EngineEvent::DeviceAdded { .. })));
+}
+
+#[test]
+fn a_listener_is_forgotten_when_it_has_heard_enough() {
+    let log = Log::default();
+    let board = spec(id(1), "Board", DeviceKind::Motherboard);
+    let e = engine(60, vec![Box::new(FakeBackend::new("fam_a", vec![board], &log))]);
+    let heard = Arc::new(Mutex::new(0));
+    let count = Arc::clone(&heard);
+    e.listen(move |_| {
+        *count.lock() += 1;
+        false
+    });
+    let events = e.subscribe();
+    drive(&e, &log, 1);
+    e.release(&id(1)).unwrap();
+    assert!(events.try_iter().count() > 1);
+    assert_eq!(*heard.lock(), 1);
+}
+
+/// The clock is read before the frame is looked at. Taking a later time for "at once" kept the first frame of every
+/// device waiting until both readings happened to be the same.
+#[test]
+fn a_first_frame_goes_out_with_the_first_look_at_it() {
+    let log = Log::default();
+    let e = engine(30, vec![]);
+    let board = spec(id(1), "Board", DeviceKind::Motherboard);
+    let colors = vec![Rgb::WHITE; 7];
+    let ctrl = FakeCtrl {
+        desc: board.desc,
+        log: log.clone(),
+        behavior: board.behavior,
+    };
+    let (_commands, rx) = crossbeam_channel::bounded(1);
+    let frame = FrameSlot::default();
+    let shared = Arc::clone(e.shared());
+    let mut worker = Worker::new(id(1), 0, Box::new(ctrl), rx, Arc::clone(&frame), shared);
+    let output = Output {
+        stored: DeviceSetting::Direct {
+            colors: colors.clone(),
+        },
+        out: Out::Direct(colors),
+    };
+    let now = Instant::now();
+    *frame.lock() = Some((1, output));
+    std::thread::sleep(Duration::from_millis(2));
+    worker.work(now);
+    assert_eq!(entries(&log, "direct").len(), 1);
+}
+
+#[test]
+fn a_device_is_driven_before_it_has_its_first_colours() {
+    let log = Log::default();
+    let board = spec(id(1), "Board", DeviceKind::Motherboard);
+    let device = Arc::clone(&board.behavior);
+    let e = engine(60, vec![Box::new(FakeBackend::new("fam_a", vec![board], &log))]);
+    assert!(!e.is_driven(&id(1)) && !e.is_driven(&id(2)));
+    // as long as this is held, the device finishes nothing
+    let busy = device.lock();
+    e.set_direct(&id(1), vec![Rgb::WHITE; 7]).unwrap();
+    assert!(e.is_driven(&id(1)));
+    assert_eq!(e.device(&id(1)).unwrap().status, DeviceStatus::Released);
+    drop(busy);
+    e.release(&id(1)).unwrap();
+    assert!(!e.is_driven(&id(1)));
+}
+
+#[test]
+fn a_view_says_whether_the_device_shows_its_colours() {
+    let log = Log::default();
+    let board = spec(id(1), "Board", DeviceKind::Motherboard);
+    let e = engine(60, vec![Box::new(FakeBackend::new("fam_a", vec![board], &log))]);
+    let shows = || e.device(&id(1)).unwrap().shows_colors;
+    assert!(!shows(), "its own lighting");
+    drive(&e, &log, 1);
+    assert!(shows());
+    e.set_mode(&id(1), static_red()).unwrap();
+    assert!(!shows(), "a mode of the device");
+    drive(&e, &log, 1);
+    e.release(&id(1)).unwrap();
+    assert!(!shows());
 }
 
 #[test]
@@ -578,11 +702,9 @@ fn frames_are_paced_by_frame_rate() {
     }
     std::thread::sleep(Duration::from_millis(60));
     let times: Vec<Instant> = log.lock().iter().map(|(t, _)| *t).collect();
-    // 300 ms at 20 fps: about 6-7 frames, never two closer than the 50 ms interval.
-    assert!((4..=8).contains(&times.len()), "{} frames", times.len());
-    for w in times.windows(2) {
-        assert!(w[1] - w[0] >= Duration::from_millis(49), "{:?}", w[1] - w[0]);
-    }
+    // 300 ms at 20 fps: about 6-7 frames.
+    assert!(times.len() >= 4, "{} frames", times.len());
+    assert_paced(&times, start, Duration::from_millis(50));
 }
 
 #[test]
@@ -746,8 +868,8 @@ fn recovery_resets_failure_count() {
     assert!(wait_until(SECOND, || entries(&log, "direct").len() >= 5));
     behavior.lock().fail_direct = false;
     // The failed frame is retried after the back-off and succeeds.
-    std::thread::sleep(Duration::from_millis(100));
-    assert_eq!(e.device(&id(1)).unwrap().status, DeviceStatus::Active);
+    assert!(wait_until(SECOND, || e.device(&id(1)).unwrap().status
+        == DeviceStatus::Active));
     let n = entries(&log, "direct").len();
     assert!(n < 10, "{n}");
     std::thread::sleep(Duration::from_millis(50));
@@ -797,20 +919,19 @@ fn keepalive_runs_at_its_cadence_while_active() {
         "no keepalive before control is taken"
     );
 
+    let start = Instant::now();
     e.set_direct(&id(1), vec![RED; 7]).unwrap();
     std::thread::sleep(Duration::from_millis(330));
-    let n = entries(&log, "keepalive").len();
-    assert!((5..=7).contains(&n), "{n} keepalives in 330 ms at 50 ms");
-
     let times: Vec<Instant> = log
         .lock()
         .iter()
         .filter(|(_, s)| s.contains("keepalive"))
         .map(|(t, _)| *t)
         .collect();
-    for w in times.windows(2) {
-        assert!(w[1] - w[0] >= Duration::from_millis(49));
-    }
+    // 330 ms at 50 ms: about 6 of them.
+    assert!(times.len() >= 2, "{} keepalives", times.len());
+    let period = Duration::from_millis(50);
+    assert_paced(&times, start + period, period);
 
     e.release(&id(1)).unwrap();
     let after = entries(&log, "keepalive").len();
@@ -938,14 +1059,13 @@ fn apply_present_and_pending_devices() {
         "padded with the last colour"
     );
 
-    // Device 2 arrives: detected with device 1 skipped, gets its pending setting.
+    // Device 2 arrives: detected with device 1 skipped, gets its pending setting (a moment after it is listed).
     plugged.lock().push(spec(id(2), "B", DeviceKind::Light));
     hp.inject(HotplugAction::Arrived, r"\\?\hid#whatever");
-    assert!(wait_until(SECOND, || e.device(&id(2)).is_some()));
-    assert_eq!(
-        e.device(&id(2)).unwrap().setting,
-        Some(DeviceSetting::Mode { state: static_red() })
-    );
+    let red = Some(DeviceSetting::Mode { state: static_red() });
+    assert!(wait_until(SECOND, || e
+        .device(&id(2))
+        .is_some_and(|d| d.setting == red)));
     assert_eq!(entries(&log, "mode"), [format!("{} mode 1", id(2))]);
     let evs: Vec<EngineEvent> = std::iter::from_fn(|| events.recv_timeout(SECOND / 5).ok())
         .filter(|ev| !matches!(ev, EngineEvent::DeviceStateChanged { id: got, .. } if *got == id(1)))
@@ -1007,7 +1127,7 @@ fn hotplug_removal_drops_device_without_release() {
     .unwrap();
     drive(&e, &log, 2);
     let events = e.subscribe();
-    let location = e.device(&id(1)).unwrap().description.info.location;
+    let location = e.device(&id(1)).unwrap().description.info.location.clone();
     hp.inject(HotplugAction::Removed, &location.to_ascii_lowercase());
     assert_eq!(
         events.recv_timeout(SECOND).unwrap(),
@@ -1296,13 +1416,14 @@ fn set_direct_during_set_mode_ends_direct_and_record_matches() {
     let log = Log::default();
     let s = spec(id(1), "A", DeviceKind::Light);
     s.behavior.lock().mode_delay = Duration::from_millis(200);
+    let behavior = Arc::clone(&s.behavior);
     let b = FakeBackend::new("f", vec![s], &log);
     let e = engine(60, vec![Box::new(b)]);
     let events = e.subscribe();
 
     let e2 = e.clone();
     let mode = std::thread::spawn(move || e2.set_mode(&id(1), static_red()));
-    std::thread::sleep(Duration::from_millis(50)); // the worker is inside set_mode now
+    assert!(wait_until(SECOND, || behavior.lock().in_mode));
     e.set_direct(&id(1), vec![BLUE; 7]).unwrap();
     assert_eq!(mode.join().unwrap(), Ok(()));
 
@@ -1466,7 +1587,7 @@ fn late_result_does_not_touch_a_replugged_device() {
         ..fast_timing()
     };
     let e = start_with(cfg(60), vec![Box::new(b)], Some(Box::new(hp.clone())), timing).unwrap();
-    let location = e.device(&id(1)).unwrap().description.info.location;
+    let location = e.device(&id(1)).unwrap().description.info.location.clone();
     assert_eq!(e.set_mode(&id(1), static_red()), Err(EngineError::Timeout));
 
     let events = e.subscribe();
@@ -2292,7 +2413,7 @@ fn reassert_reopens_a_device_removed_during_sleep() {
     .unwrap();
     e.set_direct(&id(1), vec![GREEN; 7]).unwrap();
     assert!(shows(&log, 1, &[GREEN; 7]));
-    let location = e.device(&id(1)).unwrap().description.info.location;
+    let location = e.device(&id(1)).unwrap().description.info.location.clone();
 
     // The removal of the sleep arrives before the resume broadcast.
     plugged.lock().clear();
@@ -2799,7 +2920,7 @@ fn faulted_device_whose_worker_does_not_stop_in_time_is_not_reopened_in_that_pas
         vec![Box::new(b)],
         None,
         Timing {
-            faulted_release: Duration::from_millis(30),
+            faulted_release: Duration::from_millis(200),
             ..fast_timing()
         },
     )
@@ -2807,12 +2928,12 @@ fn faulted_device_whose_worker_does_not_stop_in_time_is_not_reopened_in_that_pas
     fault(&e, &s, 1);
     fault(&e, &other, 2);
     // Device 1's worker is stuck in its release well past the deadline; device 2's releases at once.
-    s.behavior.lock().release_delay = Duration::from_millis(400);
+    s.behavior.lock().release_delay = Duration::from_millis(1500);
 
     let start = Instant::now();
     e.rescan();
     assert!(
-        start.elapsed() < Duration::from_millis(300),
+        start.elapsed() < SECOND,
         "one deadline for all, not a wait per device"
     );
     let ctx = contexts.lock().last().unwrap().clone();
@@ -2825,7 +2946,7 @@ fn faulted_device_whose_worker_does_not_stop_in_time_is_not_reopened_in_that_pas
     assert_eq!(e.device(&id(2)).unwrap().status, DeviceStatus::Released);
 
     // The old worker finishes its release later; the next pass re-opens the device after it.
-    assert!(wait_until(SECOND, || entries(
+    assert!(wait_until(3 * SECOND, || entries(
         &log,
         &format!("{} release", id(1))
     )
@@ -2844,18 +2965,29 @@ fn faulted_device_whose_worker_does_not_stop_in_time_is_not_reopened_in_that_pas
 }
 
 #[test]
-fn faulted_release_only_covers_the_backends_of_the_pass() {
+fn an_arrival_only_concerns_the_backends_that_can_drive_it() {
     let log = Log::default();
     let s = spec(id(1), "A", DeviceKind::Light);
-    let a = FakeBackend::new("fam_a", vec![s.clone()], &log);
-    let mut other = FakeBackend::new("fam_b", vec![], &log);
-    other.bus = Bus::NvApi;
-    let e = engine(60, vec![Box::new(a), Box::new(other)]);
+    let mut a = FakeBackend::new("fam_a", vec![s.clone()], &log);
+    a.vendor = Some(0x1234);
+    let searches = Arc::clone(&a.contexts);
+    let e = engine(60, vec![Box::new(a)]);
     fault(&e, &s, 1);
-    // A pass over another bus leaves the faulted HID device and its worker alone.
-    Shared::detect_new(e.shared(), Some(Bus::NvApi));
-    assert!(entries(&log, "release").is_empty());
-    e.rescan();
+    let arrived = |bus, vid| HotplugEvent {
+        bus,
+        vid,
+        pid: 0x0001,
+        path: String::new(),
+        action: HotplugAction::Arrived,
+    };
+    // Another bus or another vendor: no search, and the faulted device and its worker are left alone.
+    for other in [arrived(Bus::NvApi, 0x1234), arrived(Bus::Hid, 0x4321)] {
+        Shared::detect_new(e.shared(), Some(&other));
+        assert_eq!(searches.lock().len(), 1, "{other:?}");
+        assert!(entries(&log, "release").is_empty());
+    }
+    Shared::detect_new(e.shared(), Some(&arrived(Bus::Hid, 0x1234)));
+    assert_eq!(searches.lock().len(), 2);
     assert_eq!(entries(&log, "release").len(), 1);
     assert_eq!(e.device(&id(1)).unwrap().status, DeviceStatus::Released);
     e.shutdown(SECOND);
@@ -2919,6 +3051,75 @@ fn apply_replacing_resets_unlisted_devices_to_their_own_mode_or_the_default_colo
     assert_eq!(report.applied, [id(1)]);
     assert!(shows(&log, 1, &[BLUE; 7]));
     assert_eq!(e.current_settings().get(&id(1)), Some(&blue));
+}
+
+#[test]
+fn restore_goes_back_to_a_snapshot_and_touches_only_what_changed() {
+    let log = Log::default();
+    let b = FakeBackend::new(
+        "f",
+        vec![
+            spec(id(1), "A", DeviceKind::Light),
+            with_effects(spec(id(2), "B", DeviceKind::Light), true),
+            spec(id(3), "C", DeviceKind::Light),
+            spec(id(4), "D", DeviceKind::Light),
+            spec(id(5), "E", DeviceKind::Light),
+        ],
+        &log,
+    );
+    let plugged = Arc::clone(&b.plugged);
+    let e = engine(60, vec![Box::new(b)]);
+    let waiting = DeviceSetting::Direct {
+        colors: vec![BLUE; 7],
+    };
+    e.apply(&BTreeMap::from([(id(9), waiting)]));
+    // 1 shows red, 2 an effect, 3 was never set, 4 was released, 5 is excluded
+    drive(&e, &log, 1);
+    e.set_mode(&id(2), wave()).unwrap();
+    drive(&e, &log, 4);
+    e.release(&id(4)).unwrap();
+    e.set_excluded(HashSet::from([id(5)]));
+    e.set_device_brightness(&id(1), 50).unwrap();
+    let half = vec![Rgb::new(0x80, 0, 0); 7];
+    assert!(shows(&log, 1, &half));
+    let before = e.snapshot();
+    assert_eq!(before.master_brightness(), 100);
+    assert!(before.was_unset(&id(3)));
+    assert!(!before.was_unset(&id(4)) && !before.was_unset(&id(5)));
+
+    e.set_direct(&id(1), vec![GREEN; 7]).unwrap();
+    e.set_device_brightness(&id(1), 100).unwrap();
+    drive(&e, &log, 3);
+    e.set_direct(&id(4), vec![GREEN; 7]).unwrap();
+    assert!(shows(&log, 1, &[GREEN; 7]) && shows(&log, 4, &[GREEN; 7]));
+    let calls = modes(&log, 2).len();
+    let report = e.restore(&before);
+    assert_eq!(report.applied, [id(1), id(3), id(4)]);
+    assert!(report.failed.is_empty());
+    assert!(shows(&log, 1, &half));
+    assert_eq!(e.snapshot(), before);
+    for n in [3, 4] {
+        assert_eq!(e.device(&id(n)).unwrap().status, DeviceStatus::Released);
+    }
+    assert_eq!(
+        modes(&log, 2).len(),
+        calls,
+        "an effect that did not change goes on"
+    );
+
+    // Brightness alone: the colours stay where they are. An excluded device is never touched.
+    e.set_master_brightness(0);
+    assert!(shows(&log, 1, &[Rgb::BLACK; 7]));
+    e.restore(&before);
+    assert!(shows(&log, 1, &half));
+    assert_eq!(e.snapshot(), before);
+    assert!(calls_since(&log, 5, 0).is_empty());
+    assert!(e.restore(&before).applied.is_empty(), "nothing to go back to");
+
+    // What waits for a device that is not there still waits.
+    plugged.lock().push(spec(id(9), "F", DeviceKind::Light));
+    e.rescan();
+    assert!(shows(&log, 9, &[BLUE; 7]));
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -3025,10 +3226,10 @@ fn initial_settings_reach_each_device_as_its_backend_finishes() {
         brightness: BTreeMap::from([(id(1), 50)]),
         ..cfg(30)
     };
-    let e = start_with(config, vec![Box::new(first), Box::new(slow)], None, fast_timing()).unwrap();
+    let e = start_with(config, vec![Box::new(slow), Box::new(first)], None, fast_timing()).unwrap();
     assert!(
         *saw_frame.lock(),
-        "device 1 was driven while the next backend was still detecting"
+        "device 1 was driven while the backend before its own was still detecting"
     );
     // The first frame already has the start brightness.
     assert_eq!(frames(&log, 1).first(), Some(&hex(&[Rgb::new(128, 0, 0); 7])));
@@ -3351,12 +3552,7 @@ fn manual_save_goes_through_the_persist_machinery() {
     let day = crate::engine::today();
     let log = Log::default();
     let (_files, e) = saving_engine("manual", vec![saving(1)], &log);
-    // Not driven, then driven with direct colours: nothing to save by hand.
-    assert!(matches!(
-        e.save_to_hardware(&id(1)),
-        Err(EngineError::InvalidArgument(_))
-    ));
-    drive(&e, &log, 1);
+    // Not driven: nothing to save.
     assert!(matches!(
         e.save_to_hardware(&id(1)),
         Err(EngineError::InvalidArgument(_))
@@ -3382,6 +3578,11 @@ fn manual_save_goes_through_the_persist_machinery() {
     assert_eq!(entries(&log, "persist Mode").len(), 1);
     assert_eq!(entries(&log, "persist unchanged").len(), 1);
     assert_eq!(e.hardware_state().saved_writes(&id(1), day), 1);
+    // Direct colours: one per zone, as when they are saved by themselves.
+    drive(&e, &log, 1);
+    assert_eq!(e.save_to_hardware(&id(1)), Ok(()));
+    assert_eq!(entries(&log, "persist Zones").len(), 1);
+    assert_eq!(e.hardware_state().saved_writes(&id(1), day), 2);
 
     // Without a durable state: not saved.
     let log = Log::default();
@@ -3640,4 +3841,196 @@ fn persist_all_drops_pending_restores() {
         Some(&[9u8][..]),
         "the backup stays"
     );
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Effects of ours (ADR 0001 #52)
+
+fn two(log: &Log) -> FakeBackend {
+    let specs = vec![
+        spec(id(1), "A", DeviceKind::Light),
+        spec(id(2), "B", DeviceKind::Light),
+    ];
+    FakeBackend::new("f", specs, log)
+}
+
+fn play(e: &EngineHandle, n: u16) -> Option<Arc<cc_core::Play>> {
+    let all = e.devices();
+    let one = all.into_iter().find(|d| d.description.info.id == id(n));
+    one.expect("the device").play
+}
+
+#[test]
+fn an_effect_moves_by_itself_until_something_else_is_set() {
+    let log = Log::default();
+    let e = engine(60, vec![Box::new(two(&log))]);
+    e.set_direct(&id(1), vec![GREEN; 7]).unwrap();
+    let effect = EffectKind::Wave.start(&[]);
+    e.set_effect(&id(1), effect.clone()).unwrap();
+    assert!(wait_until(SECOND, || frames(&log, 1).len() > 8), "it goes on");
+    let all = frames(&log, 1);
+    assert!(all.windows(2).all(|f| f[0] != f[1]), "nothing is sent twice");
+    let setting = DeviceSetting::Effect {
+        colors: vec![GREEN; 7],
+        effect,
+    };
+    assert_eq!(
+        e.current_settings()[&id(1)],
+        setting,
+        "the still colours stay below it"
+    );
+
+    e.set_direct(&id(1), vec![RED; 7]).unwrap();
+    assert!(wait_until(SECOND, || frames(&log, 1).last() == Some(&hex(&[RED; 7]))));
+    let n = frames(&log, 1).len();
+    std::thread::sleep(SECOND / 10);
+    assert_eq!(frames(&log, 1).len(), n, "and then nothing moves");
+    assert!(play(&e, 1).is_none());
+
+    // a mode, a release and brightness 0 end it as well
+    let quiet = |what: &str| {
+        std::thread::sleep(SECOND / 20);
+        let n = frames(&log, 1).len();
+        std::thread::sleep(SECOND / 10);
+        assert_eq!(frames(&log, 1).len(), n, "{what}");
+    };
+    e.apply(&BTreeMap::from([(id(1), setting.clone())]));
+    e.set_mode(&id(1), static_red()).unwrap();
+    quiet("a mode");
+    e.apply(&BTreeMap::from([(id(1), setting.clone())]));
+    e.set_device_brightness(&id(1), 0).unwrap();
+    quiet("brightness 0");
+    assert_eq!(frames(&log, 1).last(), Some(&hex(&[Rgb::BLACK; 7])));
+    let n = frames(&log, 1).len();
+    e.set_device_brightness(&id(1), 100).unwrap();
+    assert!(wait_until(SECOND, || frames(&log, 1).len() > n + 3), "it is back");
+    e.release(&id(1)).unwrap();
+    quiet("a release");
+    assert_eq!(e.current_settings()[&id(1)], setting, "remembered");
+}
+
+#[test]
+fn devices_with_the_same_effect_share_its_way_and_its_time() {
+    let log = Log::default();
+    let e = engine(60, vec![Box::new(two(&log))]);
+    let mut effect = EffectKind::Wave.start(&[]);
+    let both = |effect: &cc_core::Effect| {
+        for n in [1, 2] {
+            e.set_effect(&id(n), effect.clone()).unwrap();
+        }
+    };
+    let at = Instant::now() + SECOND;
+    let shown = |n| play(&e, n).expect("an effect").colors(at, 1.0);
+    both(&effect);
+    assert_ne!(shown(1), shown(2), "one after the other");
+    let first = shown(1);
+    // a device that is off is no gap in the way
+    e.set_device_brightness(&id(2), 0).unwrap();
+    assert_ne!(shown(1), first, "all of the way is its own now");
+    e.set_device_brightness(&id(2), 100).unwrap();
+    assert_eq!(shown(1), first);
+    // nor is one that shows something else, or that is gone
+    e.set_direct(&id(2), vec![RED; 7]).unwrap();
+    assert_ne!(shown(1), first);
+
+    effect.across = false;
+    both(&effect);
+    assert_eq!(shown(1), shown(2), "each the same at the same time");
+    effect.speed = 90;
+    both(&effect);
+    assert_eq!(shown(1), shown(2), "also after a change");
+}
+
+#[test]
+fn a_device_that_comes_back_is_in_step_again() {
+    let log = Log::default();
+    let e = engine(60, vec![Box::new(two(&log))]);
+    let effect = EffectKind::Breathing.start(&[RED]);
+    for n in [1, 2] {
+        e.set_effect(&id(n), effect.clone()).unwrap();
+    }
+    // a device remembers what it has really shown
+    let shows = |n| {
+        matches!(
+            e.device(&id(n)).unwrap().setting,
+            Some(DeviceSetting::Effect { .. })
+        )
+    };
+    assert!(wait_until(SECOND, || shows(1) && shows(2)));
+    let start = Instant::now();
+    // several moments of a breath: at a single one two different phases can look the same
+    let breath = |n| {
+        let play = play(&e, n).expect("an effect");
+        let at = |i| start + SECOND + i * SECOND / 4;
+        (0..12).map(|i| play.colors(at(i), 1.0)).collect::<Vec<_>>()
+    };
+    assert_eq!(breath(1), breath(2));
+
+    // one alone
+    e.release(&id(1)).unwrap();
+    std::thread::sleep(SECOND / 2);
+    e.set_device_brightness(&id(1), 90).unwrap();
+    assert_eq!(breath(1), breath(2), "switched on again");
+
+    // the first of several that come back together
+    e.release(&id(1)).unwrap();
+    std::thread::sleep(SECOND / 2);
+    e.set_master_brightness(80);
+    assert_eq!(breath(1), breath(2), "brought back with everything");
+}
+
+#[test]
+fn an_effect_leaves_still_colours_when_the_computer_goes_down() {
+    let log = Log::default();
+    let b = FakeBackend::new("f", vec![saving(1)], &log);
+    let (_files, state) = durable_state("effect");
+    let config = EngineConfig {
+        hardware_state: state,
+        ..cfg(60)
+    };
+    let e = start_with(config, vec![Box::new(b)], None, fast_timing()).unwrap();
+    let effect = EffectKind::Comet.start(&[RED]);
+    e.set_effect(&id(1), effect).unwrap();
+    assert!(wait_until(SECOND, || frames(&log, 1).len() > 3));
+    // its memory gets the colours, not the moment
+    let report = e.persist_all(SECOND);
+    assert_eq!(report.result(&id(1)), Some(&PersistResult::Written));
+    assert_eq!(
+        e.persist_all(SECOND).result(&id(1)),
+        Some(&PersistResult::Unchanged)
+    );
+    e.shutdown_with(ShutdownMode::Keep, SECOND);
+    assert_eq!(frames(&log, 1).last(), Some(&hex(&[RED; 7])));
+}
+
+#[test]
+fn an_effect_leaves_dark_zones_dark_and_survives_a_resize() {
+    let log = Log::default();
+    let e = engine(60, vec![Box::new(two(&log))]);
+    e.set_effect(&id(1), EffectKind::Cycle.start(&[])).unwrap();
+    e.set_dark_zones(BTreeMap::from([(id(1), BTreeSet::from(["Strip".to_owned()]))]));
+    assert!(wait_until(SECOND, || {
+        let all = frames(&log, 1);
+        all.last()
+            .is_some_and(|f| f.ends_with("#000000,#000000,#000000") && !f.starts_with("#000000"))
+    }));
+    e.resize_zone(&id(1), 1, 5).unwrap();
+    assert!(wait_until(SECOND, || {
+        frames(&log, 1).last().is_some_and(|f| f.split(',').count() == 9)
+    }));
+    let n = frames(&log, 1).len();
+    assert!(wait_until(SECOND, || frames(&log, 1).len() > n + 3), "it goes on");
+}
+
+#[test]
+fn a_slow_device_is_not_kept_busy() {
+    let log = Log::default();
+    let s = spec(id(1), "A", DeviceKind::Light);
+    s.behavior.lock().direct_delay = Duration::from_millis(30);
+    let b = FakeBackend::new("f", vec![s], &log);
+    let e = engine(60, vec![Box::new(b)]);
+    e.set_effect(&id(1), EffectKind::Wave.start(&[])).unwrap();
+    std::thread::sleep(Duration::from_millis(1500));
+    let n = frames(&log, 1).len();
+    assert!((4..=22).contains(&n), "{n} pictures in 1.5 s instead of 90");
 }

@@ -21,9 +21,6 @@ fn hid(vid: u16, pid: u16, usage_page: u16, usage: u16, serial: Option<&str>, pa
         usage_page,
         usage,
         serial: serial.map(str::to_owned),
-        product: Some("MYSTIC LIGHT ".to_owned()),
-        manufacturer: Some("MSI".to_owned()),
-        release: 1,
     }
 }
 

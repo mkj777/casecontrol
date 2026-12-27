@@ -1,13 +1,8 @@
 //! Why the app is being closed: sign-out, shutdown / restart, a Restart Manager close (installer) or a normal quit
 //! (ADR 0001 #42).
 //!
-//! Tauri's exit event carries no reason, and tao answers `WM_ENDSESSION` by exiting the process without passing the
-//! `lParam` on. [`install`] therefore subclasses the app's main window and tao's thread event-target window (class
-//! `Tao Thread Event Target`, found among the calling thread's top-level windows) with one subclass procedure that
-//! records the `lParam` flags of `WM_QUERYENDSESSION` and `WM_ENDSESSION` in atomics and always passes the message
-//! on (`DefSubclassProc`). Subclassing tao's window means the flags are recorded before tao calls
-//! `std::process::exit`. [`current`] combines the recorded messages with `GetSystemMetrics(SM_SHUTTINGDOWN)`; the
-//! decoding is the pure [`classify`].
+//! The app's window [`record`]s the `lParam` flags of `WM_QUERYENDSESSION` and `WM_ENDSESSION`. [`current`] combines
+//! what was recorded with `GetSystemMetrics(SM_SHUTTINGDOWN)`; the decoding is the pure [`classify`].
 //!
 //! Whether the session ends is decided only by `WM_ENDSESSION` with `wParam` TRUE or by `SM_SHUTTINGDOWN`. A
 //! `WM_QUERYENDSESSION` alone proves nothing (another app may cancel the session end, and then no `WM_ENDSESSION`
@@ -17,8 +12,6 @@
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
-
-use crate::Error;
 
 /// `ENDSESSION_CLOSEAPP`: the Restart Manager closes the app (an installer), the session does not end.
 pub const ENDSESSION_CLOSEAPP: u32 = 0x0000_0001;
@@ -42,7 +35,7 @@ pub enum SessionEnd {
     Unknown,
 }
 
-/// A session message as the subclass procedure recorded it.
+/// A session message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionMessage {
     /// `WM_QUERYENDSESSION` with its `lParam` flags.
@@ -59,42 +52,13 @@ pub enum SessionMessage {
     },
 }
 
+/// Set in the statics below once there is a value.
 const SEEN: u64 = 1 << 63;
-const IS_END: u64 = 1 << 62;
-const ENDING: u64 = 1 << 61;
-
-impl SessionMessage {
-    /// Packs the message into one `u64` (never 0) for an atomic.
-    pub fn encode(self) -> u64 {
-        match self {
-            SessionMessage::Query { flags } => SEEN | u64::from(flags),
-            SessionMessage::End { ending, flags } => {
-                SEEN | IS_END | if ending { ENDING } else { 0 } | u64::from(flags)
-            }
-        }
-    }
-
-    /// Unpacks [`SessionMessage::encode`]; 0 is "nothing seen".
-    pub fn decode(raw: u64) -> Option<Self> {
-        if raw & SEEN == 0 {
-            return None;
-        }
-        let flags = (raw & 0xFFFF_FFFF) as u32;
-        Some(if raw & IS_END != 0 {
-            SessionMessage::End {
-                ending: raw & ENDING != 0,
-                flags,
-            }
-        } else {
-            SessionMessage::Query { flags }
-        })
-    }
-}
 
 /// How long the flags of a `WM_QUERYENDSESSION` are used for the kind of a session end.
 pub const QUERY_TTL: Duration = Duration::from_secs(30);
 
-/// What the subclass procedure recorded, as [`classify`] reads it.
+/// What was recorded, as [`classify`] reads it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Recorded {
     /// The flags of the last `WM_QUERYENDSESSION` and how long ago it arrived.
@@ -150,9 +114,8 @@ fn millis_since_epoch() -> u64 {
     u64::try_from(epoch().elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
-/// Records a session message (called by the subclass procedure).
-#[cfg_attr(not(windows), allow(dead_code))]
-pub(crate) fn record(message: SessionMessage) {
+/// Records a session message; the app's window calls it for every one it gets.
+pub fn record(message: SessionMessage) {
     match message {
         SessionMessage::Query { flags } => {
             QUERY_AT.store(millis_since_epoch(), Ordering::SeqCst);
@@ -167,7 +130,7 @@ pub(crate) fn record(message: SessionMessage) {
             ENDED.store(0, Ordering::SeqCst);
         }
     }
-    tracing::info!(?message, "session message");
+    tracing::info!("session message {message:?}");
 }
 
 /// What was recorded since start (for [`classify`] and logging).
@@ -201,55 +164,9 @@ pub fn shutting_down() -> bool {
     }
 }
 
-/// Which windows [`install`] subclassed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Installed {
-    /// The window passed in.
-    pub main_window: bool,
-    /// tao's thread event-target window (`false` when none was found on this thread).
-    pub tao_target: bool,
-}
-
-/// Subclasses `hwnd` (a top-level window of the calling thread, as `isize`) and tao's thread event-target window of
-/// the calling thread so session messages are recorded. Call it on the thread that owns the window (the main /
-/// event-loop thread). Calling it again is harmless. Fails when `hwnd` is not a window of this thread.
-pub fn install(hwnd: isize) -> Result<Installed, Error> {
-    #[cfg(windows)]
-    {
-        crate::sys::install_session_hooks(hwnd)
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = hwnd;
-        Err(Error::Unsupported)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn encoding_round_trips() {
-        for m in [
-            SessionMessage::Query { flags: 0 },
-            SessionMessage::Query {
-                flags: ENDSESSION_LOGOFF | ENDSESSION_CRITICAL,
-            },
-            SessionMessage::End {
-                ending: true,
-                flags: ENDSESSION_CLOSEAPP,
-            },
-            SessionMessage::End {
-                ending: false,
-                flags: 0,
-            },
-        ] {
-            assert_ne!(m.encode(), 0);
-            assert_eq!(SessionMessage::decode(m.encode()), Some(m));
-        }
-        assert_eq!(SessionMessage::decode(0), None);
-    }
 
     fn query(flags: u32, secs: u64) -> Recorded {
         Recorded {
@@ -360,12 +277,8 @@ mod tests {
         ENDED.store(0, Ordering::SeqCst);
     }
 
-    #[cfg(windows)]
     #[test]
-    fn install_refuses_a_window_of_another_thread_or_none() {
-        assert!(install(0).is_err());
-        assert!(install(0x1234).is_err());
-        // Not ending while the tests run.
+    fn windows_is_not_shutting_down_while_the_tests_run() {
         assert!(!shutting_down());
     }
 }

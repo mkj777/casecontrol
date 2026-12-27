@@ -1,6 +1,6 @@
 //! The only module of this crate that contains `unsafe` code: thin, safe wrappers around the Win32 and COM calls
-//! for the Task Scheduler (`ITaskService`), window subclassing, the named mutex, token / session / account queries
-//! and file security descriptors.
+//! for the Task Scheduler (`ITaskService`), the named mutex, token / session / account queries, file security
+//! descriptors, the message between two instances ([`instance`]) and HTTPS ([`http`]).
 //!
 //! Every function here is safe to call. Kernel handles, security descriptors and WTS buffers are owned by RAII
 //! guards and released on drop; COM interfaces release themselves and are dropped before COM is uninitialised.
@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use windows::Win32::Foundation::{
     CloseHandle, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND,
-    GetLastError, HANDLE, HLOCAL, HWND, LPARAM, LRESULT, LocalFree, RPC_E_CHANGED_MODE, VARIANT_BOOL,
-    WAIT_ABANDONED, WAIT_OBJECT_0, WAIT_TIMEOUT, WPARAM,
+    GetLastError, HANDLE, HLOCAL, LocalFree, RPC_E_CHANGED_MODE, VARIANT_BOOL, WAIT_ABANDONED, WAIT_OBJECT_0,
+    WAIT_TIMEOUT,
 };
 use windows::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, ConvertStringSidToSidW,
@@ -40,22 +40,20 @@ use windows::Win32::System::TaskScheduler::{
     TaskScheduler,
 };
 use windows::Win32::System::Threading::{
-    CreateEventW, CreateMutexW, GetCurrentProcess, GetCurrentThreadId, OpenProcessToken, ReleaseMutex,
-    SetEvent, WaitForSingleObject,
+    CreateEventW, CreateMutexW, GetCurrentProcess, OpenProcessToken, ReleaseMutex, SetEvent,
+    WaitForSingleObject,
 };
 use windows::Win32::System::Variant::VARIANT;
-use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
-use windows::Win32::UI::WindowsAndMessaging::{
-    EnumThreadWindows, GetClassNameW, GetSystemMetrics, GetWindowThreadProcessId, IsWindow, SM_SHUTTINGDOWN,
-    WM_ENDSESSION, WM_NCDESTROY, WM_QUERYENDSESSION,
-};
-use windows::core::{BOOL, BSTR, HSTRING, Interface, PCWSTR, PWSTR};
+use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_SHUTTINGDOWN};
+use windows::core::{BSTR, HSTRING, Interface, PCWSTR, PWSTR};
 
 use crate::Error;
 use crate::acl::{Ace, AceKind, ObjectSecurity};
 use crate::identity::Account;
-use crate::session_end::{Installed, SessionMessage};
 use crate::task::{ExecAction, LogonType, RunLevel, TaskInfo, TriggerKind};
+
+pub mod http;
+pub mod instance;
 
 /// Owned kernel handle, closed on drop.
 #[derive(Debug)]
@@ -660,10 +658,6 @@ pub fn wait_mutex(mutex: &MutexHandle, timeout: Duration) -> Result<WaitOutcome,
 // Session end
 // ---------------------------------------------------------------------------------------------------------------
 
-/// Arbitrary id of CaseControl's subclass ("CCSE").
-const SUBCLASS_ID: usize = 0x4343_5345;
-const TAO_TARGET_CLASS: &str = "Tao Thread Event Target";
-
 /// `GetDriveTypeW` of drive root `root` (for example `C:\\`).
 pub fn drive_type(root: &str) -> u32 {
     let root = HSTRING::from(root);
@@ -675,112 +669,6 @@ pub fn drive_type(root: &str) -> u32 {
 pub fn shutting_down() -> bool {
     // SAFETY: plain FFI call with a constant index.
     unsafe { GetSystemMetrics(SM_SHUTTINGDOWN) != 0 }
-}
-
-/// The subclass procedure: records session messages, always passes the message on.
-///
-/// # Safety
-/// Called by the system for windows subclassed with [`SetWindowSubclass`] on this thread.
-unsafe extern "system" fn session_subclass(
-    hwnd: HWND,
-    msg: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-    _id: usize,
-    _data: usize,
-) -> LRESULT {
-    match msg {
-        WM_QUERYENDSESSION => crate::session_end::record(SessionMessage::Query {
-            flags: lparam.0 as u32,
-        }),
-        WM_ENDSESSION => crate::session_end::record(SessionMessage::End {
-            ending: wparam.0 != 0,
-            flags: lparam.0 as u32,
-        }),
-        WM_NCDESTROY => {
-            // SAFETY: `hwnd` is the window being destroyed on its own thread; removing our subclass there is what
-            // the documentation recommends.
-            let _ = unsafe { RemoveWindowSubclass(hwnd, Some(session_subclass), SUBCLASS_ID) };
-        }
-        _ => {}
-    }
-    // SAFETY: called from within a subclass procedure with the arguments the system passed in.
-    unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
-}
-
-/// Collects the windows `EnumThreadWindows` reports into the `Vec<HWND>` behind `lparam`.
-///
-/// # Safety
-/// `lparam` must be a pointer to a live `Vec<HWND>` that nothing else accesses during the enumeration.
-unsafe extern "system" fn collect_window(hwnd: HWND, lparam: LPARAM) -> BOOL {
-    // SAFETY: per this function's contract `lparam` points to a live, exclusively used Vec<HWND>.
-    let list = unsafe { &mut *(lparam.0 as *mut Vec<HWND>) };
-    list.push(hwnd);
-    true.into()
-}
-
-/// Whether `hwnd` is a window of the calling thread.
-fn is_own_window(hwnd: HWND) -> bool {
-    // SAFETY: IsWindow accepts any value and only reports whether it names an existing window.
-    if !unsafe { IsWindow(Some(hwnd)) }.as_bool() {
-        return false;
-    }
-    // SAFETY: plain FFI calls; `hwnd` names an existing window (it may be destroyed concurrently only by its own
-    // thread, which is this one).
-    unsafe { GetWindowThreadProcessId(hwnd, None) == GetCurrentThreadId() }
-}
-
-fn class_name(hwnd: HWND) -> String {
-    let mut buf = [0u16; 256];
-    // SAFETY: `hwnd` is a window of this thread and `buf` a writable buffer of the given length.
-    let len = unsafe { GetClassNameW(hwnd, &mut buf) };
-    String::from_utf16_lossy(&buf[..usize::try_from(len).unwrap_or(0).min(buf.len())])
-}
-
-fn subclass(hwnd: HWND) -> Result<(), Error> {
-    // SAFETY: `hwnd` is a window of the calling thread (checked by the callers), which SetWindowSubclass requires;
-    // the procedure is a static function and the reference data is unused.
-    let ok = unsafe { SetWindowSubclass(hwnd, Some(session_subclass), SUBCLASS_ID, 0) };
-    if ok.as_bool() {
-        Ok(())
-    } else {
-        Err(Error::Invalid("SetWindowSubclass failed".into()))
-    }
-}
-
-/// Subclasses `hwnd` and tao's event-target window of the calling thread.
-pub fn install_session_hooks(hwnd: isize) -> Result<Installed, Error> {
-    let main = HWND(hwnd as *mut c_void);
-    if hwnd == 0 || !is_own_window(main) {
-        return Err(Error::Invalid(format!(
-            "window {hwnd:#x} is not a window of the calling thread"
-        )));
-    }
-    subclass(main)?;
-    let mut windows: Vec<HWND> = Vec::new();
-    // SAFETY: the callback only pushes into `windows`, which lives for the whole call and is not touched otherwise.
-    let _ = unsafe {
-        EnumThreadWindows(
-            GetCurrentThreadId(),
-            Some(collect_window),
-            LPARAM((&raw mut windows) as isize),
-        )
-    };
-    let mut tao_target = false;
-    for w in windows {
-        if w != main && class_name(w) == TAO_TARGET_CLASS && subclass(w).is_ok() {
-            tao_target = true;
-        }
-    }
-    if !tao_target {
-        tracing::warn!(
-            "tao's event-target window was not found; session end is seen through the main window only"
-        );
-    }
-    Ok(Installed {
-        main_window: true,
-        tao_target,
-    })
 }
 
 // ---------------------------------------------------------------------------------------------------------------

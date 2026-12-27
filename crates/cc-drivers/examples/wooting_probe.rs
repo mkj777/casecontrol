@@ -10,20 +10,18 @@ use cc_core::{DetectContext, Detected, ZoneKind};
 use cc_drivers::wooting;
 
 fn main() {
-    match cc_hid::enumerate() {
+    match cc_hid::enumerate(|d| d.vid == wooting::protocol::VID) {
         Ok(devices) => {
             println!("Wooting HID interfaces (vid 31e3):");
-            for d in devices.iter().filter(|d| d.vid == wooting::protocol::VID) {
+            for d in &devices {
                 println!(
-                    "  {:04x}:{:04x} iface {:>2} {:04x}/{:04x} {:?} serial {:?} release {:04x} {}",
+                    "  {:04x}:{:04x} iface {:>2} {:04x}/{:04x} serial {:?} {}",
                     d.vid,
                     d.pid,
                     d.interface,
                     d.usage_page,
                     d.usage,
-                    d.product.as_deref().unwrap_or("-"),
                     d.serial.as_deref().unwrap_or("-"),
-                    d.release,
                     d.path
                 );
             }
