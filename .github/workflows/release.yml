@@ -68,7 +68,7 @@ jobs:
           toolchain: stable
 
       # Only signs. The app has nothing of Tauri any more, but its updates keep the key and the form of the signatures.
-      - uses: taiki-e/install-action@3a3daafd3b7f23b8f65d9f5ba2db203fb59b79e2 # v2.90.2
+      - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
         with:
           tool: tauri-cli@2.12.4
 
