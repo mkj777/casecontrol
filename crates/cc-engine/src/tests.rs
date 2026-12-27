@@ -3949,6 +3949,14 @@ fn a_device_that_comes_back_is_in_step_again() {
     for n in [1, 2] {
         e.set_effect(&id(n), effect.clone()).unwrap();
     }
+    // a device remembers what it has really shown
+    let shows = |n| {
+        matches!(
+            e.device(&id(n)).unwrap().setting,
+            Some(DeviceSetting::Effect { .. })
+        )
+    };
+    assert!(wait_until(SECOND, || shows(1) && shows(2)));
     let start = Instant::now();
     // several moments of a breath: at a single one two different phases can look the same
     let breath = |n| {
