@@ -395,7 +395,8 @@ impl Connection {
                         // an empty message makes the broker forget the topic
                         let discovery = topics.discovery();
                         let mut failed = false;
-                        for topic in sent.keys().chain([&status, &discovery]) {
+                        // the lamps first: while they exist, Home Assistant reads an empty state as a broken one
+                        for topic in [&discovery].into_iter().chain(sent.keys()).chain([&status]) {
                             failed |= client.publish(Message { topic, payload: "" }, true).is_err();
                         }
                         if failed {
