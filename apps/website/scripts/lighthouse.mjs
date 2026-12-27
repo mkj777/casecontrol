@@ -10,6 +10,8 @@ const MOST = { 'largest-contentful-paint': 2500, 'cumulative-layout-shift': 0.05
 
 // GPU=1 shows the 3D desk where there is a graphics card; without one the picture takes its place
 const gpu = process.env.GPU ? ['--enable-gpu', '--ignore-gpu-blocklist'] : ['--disable-gpu']
+// GitHub's Ubuntu does not let this Chromium build its sandbox, and without one it does not start; it only opens our site
+const sandbox = process.env.CI ? ['--no-sandbox'] : []
 const own = !process.env.SITE
 process.env.PORT ??= '4174'
 if (own) await import('./serve.mjs')
@@ -18,7 +20,7 @@ const site = process.env.SITE ?? `http://localhost:${process.env.PORT}/`
 const preview = site.includes('.vercel.app')
 const chrome = await launch({
   chromePath: chromium.executablePath(),
-  chromeFlags: ['--headless=new', '--no-first-run', ...gpu],
+  chromeFlags: ['--headless=new', '--no-first-run', ...sandbox, ...gpu],
 })
 const wrong = []
 mkdirSync('lighthouse', { recursive: true })
