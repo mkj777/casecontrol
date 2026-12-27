@@ -1,0 +1,8 @@
+node_modules/
+dist/
+dist-server/
+test-results/
+playwright-report/
+lighthouse/
+.vercel/
+*.tsbuildinfo
