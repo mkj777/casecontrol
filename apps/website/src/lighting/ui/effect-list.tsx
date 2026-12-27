@@ -7,7 +7,8 @@ import { light, useLight } from './light'
 
 /** All effects to try. They run on everything here, as they do in the app with "Everything" chosen. */
 export function EffectList() {
-  const chosen = shownEffect(useLight())
+  // what everything shows, whatever is chosen in the panel: a click here reaches everything
+  const chosen = shownEffect({ ...useLight(), chosen: 'everything' })
   return (
     <RadioGroup
       aria-label="Effects"

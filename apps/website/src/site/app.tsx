@@ -17,7 +17,7 @@ export function App() {
     <>
       <a
         href="#main"
-        className="fixed top-3 left-3 z-50 -translate-y-20 rounded-lg bg-text px-4 py-2 font-bold text-black focus:translate-y-0"
+        className="fixed top-3 left-3 z-50 -translate-y-20 rounded-lg bg-text px-4 py-2 font-bold text-black focus:translate-y-0 focus-visible:outline-text!"
       >
         Skip to content
       </a>

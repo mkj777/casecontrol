@@ -26,6 +26,8 @@ const isCovered = (covers: readonly HTMLElement[]) =>
 export function Backdrop({ close }: { close: DeviceId | null }) {
   const holder = useRef<HTMLDivElement>(null)
   const worker = useRef<Worker | null>(null)
+  /** For the worker that starts after a device was already picked. */
+  const picked = useRef(close)
   const [state, setState] = useState<State>('waiting')
 
   useEffect(() => {
@@ -91,7 +93,7 @@ export function Backdrop({ close }: { close: DeviceId | null }) {
         report()
       }
       const small = Math.min(innerWidth, innerHeight) < 700 || matchMedia('(pointer: coarse)').matches
-      const view: View = { ...look(), light: light.get(), close: null }
+      const view: View = { ...look(), light: light.get(), close: picked.current }
       desk.postMessage({ canvas: offscreen, view, always, small } satisfies ToDesk, [offscreen])
 
       signal.addEventListener(
@@ -127,7 +129,10 @@ export function Backdrop({ close }: { close: DeviceId | null }) {
     }
   }, [])
 
-  useEffect(() => worker.current?.postMessage({ view: { close } } satisfies ToDesk), [close])
+  useEffect(() => {
+    picked.current = close
+    worker.current?.postMessage({ view: { close } } satisfies ToDesk)
+  }, [close])
 
   return (
     <div

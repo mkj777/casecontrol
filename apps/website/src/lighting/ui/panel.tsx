@@ -4,7 +4,7 @@ import { RadioGroup } from '@base-ui/react/radio-group'
 import { Select } from '@base-ui/react/select'
 import { Slider } from '@base-ui/react/slider'
 import { Switch } from '@base-ui/react/switch'
-import { type ReactNode, type Ref, useEffect, useRef, useState } from 'react'
+import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { CheckIcon, DeviceIcon, DownIcon, SunIcon, UndoIcon } from '../../site/icons'
 import type { Show } from '../application/show'
 import { parseHex, type Rgb, toHex } from '../domain/colour'
@@ -35,7 +35,7 @@ const QUICK: readonly (readonly { name: string; colour: Rgb }[])[] = [
 const gradient = (all: readonly Rgb[]) =>
   `linear-gradient(90deg, ${(all.length > 1 ? all : [all[0], all[0]]).map((c) => toHex(c ?? [0, 0, 0])).join(', ')})`
 
-export function Panel({ ref, id }: { ref: Ref<HTMLElement>; id: string }) {
+export function Panel({ id }: { id: string }) {
   const now = useLight()
   const effect = domain.shownEffect(now)
   const setting = domain.shownSetting(now)
@@ -43,10 +43,11 @@ export function Panel({ ref, id }: { ref: Ref<HTMLElement>; id: string }) {
   const white = domain.isWhiteOnly(now.chosen)
   const brightness = domain.shownBrightness(now)
   const name = DEVICES.find((d) => d.id === now.chosen)?.name ?? 'Everything'
+  // white lamps are not offered what only changes the colour, unless they show it already
+  const offered = EFFECTS.filter((e) => !white || e.kind === effect || (e.kind !== 'cycle' && e.kind !== 'wave'))
 
   return (
     <section
-      ref={ref}
       id={id}
       aria-label="CaseControl panel"
       className="panel flex w-full flex-col gap-3 rounded-xl border border-border-strong bg-bg px-4 py-3.5 text-sm text-text"
@@ -87,7 +88,7 @@ export function Panel({ ref, id }: { ref: Ref<HTMLElement>; id: string }) {
           items={[
             ...(effect === undefined ? [{ value: 'mixed', label: 'Mixed' }] : []),
             { value: 'solid', label: 'Solid' },
-            ...EFFECTS.map((e) => ({ value: e.kind, label: e.name })),
+            ...offered.map((e) => ({ value: e.kind, label: e.name })),
           ]}
           onChange={(value) => {
             if (value === 'solid') light.setColour(domain.colours(now.devices[first(now)].look)[0] ?? [255, 255, 255])
@@ -127,7 +128,10 @@ export function Panel({ ref, id }: { ref: Ref<HTMLElement>; id: string }) {
             <Slider.Control className="flex h-6 cursor-pointer touch-none items-center">
               <Slider.Track className="h-1 w-full rounded-full bg-disabled">
                 <Slider.Indicator className="rounded-full bg-text" />
-                <Slider.Thumb aria-label="Speed" className="thumb size-4 rounded-full bg-text" />
+                <Slider.Thumb
+                  aria-label="Speed"
+                  className="thumb size-4 rounded-full bg-text outline-offset-2 outline-text has-[:focus-visible]:outline-2"
+                />
               </Slider.Track>
             </Slider.Control>
           </Slider.Root>
@@ -140,7 +144,7 @@ export function Panel({ ref, id }: { ref: Ref<HTMLElement>; id: string }) {
         onValueCommitted={() => light.endDrag()}
         thumbAlignment="edge-client-only"
       >
-        <Slider.Control className="relative h-10 cursor-pointer touch-none overflow-hidden rounded-lg bg-border">
+        <Slider.Control className="relative h-10 cursor-pointer touch-none overflow-hidden rounded-lg bg-border outline-offset-2 outline-text has-[:focus-visible]:outline-2">
           <Slider.Track className="size-full">
             <Slider.Indicator className="bg-text" />
             <Slider.Thumb aria-label="Brightness" className="thumb thumb-bar h-full w-2" />
@@ -246,7 +250,11 @@ function Hex({ colour, disabled }: { colour: Rgb | null; disabled: boolean }) {
   useEffect(() => setText(shown), [shown])
   function take() {
     const typed = parseHex(text)
-    if (typed && toHex(typed) !== shown) light.setColour(typed)
+    // black is "Off", as the quick colour: the colours stay
+    if (typed?.every((v) => v === 0)) {
+      light.setOn(light.get().chosen, false)
+      setText(shown)
+    } else if (typed && toHex(typed) !== shown) light.setColour(typed)
     else setText(shown)
   }
   return (

@@ -5,7 +5,7 @@ import { clock } from '../../lighting/application/store'
 import type { Rgb } from '../../lighting/domain/colour'
 import { DEVICES, type DeviceId } from '../../lighting/domain/devices'
 import type { FromDesk, ToDesk, View } from '../application/messages'
-import { distance, type Station, stationAt } from '../domain/camera'
+import { distance, STATIONS, type Station, stationAt } from '../domain/camera'
 import { Floor } from './floor'
 import { buildCard, buildCase, buildKeyboard, buildMouse, buildSpeakers } from './furniture'
 import { Picture } from './picture'
@@ -80,6 +80,11 @@ class Desk {
     this.scene.environment = surroundings(this.renderer)
     this.scene.environmentIntensity = 1.1
     this.scene.add(this.floor.mesh, ...Object.values(this.lamps).map((l) => l.group))
+    // what was drawn once, like the surroundings, would be lost with the context: the picture takes over
+    canvas.addEventListener('webglcontextlost', () => {
+      this.view = { ...this.view, hidden: true }
+      say('unable')
+    })
     this.resize()
     this.ask()
   }
@@ -89,7 +94,8 @@ class Desk {
     this.view = { ...before, ...change }
     if (this.view.width !== before.width || this.view.height !== before.height || this.view.density !== before.density)
       this.resize()
-    if (before.hidden && !this.view.hidden) this.last = 0
+    // the time without pictures is not the time one took
+    if ((before.hidden && !this.view.hidden) || before.still !== this.view.still) this.last = 0
     this.ask()
   }
 
@@ -123,16 +129,19 @@ class Desk {
   }
 
   private draw(time: number) {
-    const { still, light, close } = this.view
+    const { still, light, close, place } = this.view
     const passed = this.last ? Math.min(0.1, time - this.last) : 0
-    if (this.last) this.watch(time - this.last)
+    // standing still, pictures are drawn only for changes: the gaps between them say nothing about speed
+    if (this.last && !still) this.watch(time - this.last)
     this.last = time
     this.began ||= time
     const age = still ? 99 : time - this.began
 
     const picture = this.show.picture(light, clock(), !still)
+    // the others are dimmed only where the camera is close: at the list of devices
+    const near = Math.max(0, 1 - Math.abs((still ? Math.round(place) : place) - STATIONS.indexOf('devices')))
     for (const { id } of DEVICES) {
-      const wanted = close && close !== id ? 0.12 : 1
+      const wanted = close && close !== id ? 1 - 0.88 * near : 1
       this.dim[id] += (wanted - this.dim[id]) * (still ? 1 : 1 - Math.exp(-passed * 7))
       const on = ease((age - COMES_ON[id]) / 1.1)
       this.lamps[id].show(dimmed(picture[id], this.dim[id] * on))

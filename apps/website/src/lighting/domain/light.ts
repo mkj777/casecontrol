@@ -25,6 +25,8 @@ export type Choice = 'everything' | DeviceId
 
 export interface Light {
   readonly devices: Readonly<Record<DeviceId, DeviceLight>>
+  /** The switch of everything. Off darkens all devices and leaves their own switches as they are. */
+  readonly on: boolean
   /** Multiplies the brightness of every device. */
   readonly brightness: number
   /** What the controls act on. */
@@ -72,6 +74,7 @@ export function profileLight(name: string, now: number, chosen: Choice = 'everyt
   const look = (id: DeviceId): Look => profile?.look(id, now) ?? { still: [ORANGE] }
   return {
     devices: everyDevice((id) => ({ look: look(id), on: true, brightness: 100 })),
+    on: true,
     brightness: 100,
     chosen,
     profile: name,
@@ -96,15 +99,24 @@ export const colours = (look: Look): readonly Rgb[] => ('still' in look ? look.s
 
 export const isWhiteOnly = (choice: Choice) => DEVICES.some((d) => d.id === choice && d.whiteOnly)
 
+/** Turns on what was switched off or dimmed to nothing, so that it is seen. */
+function lightUp(light: Light, choice: Choice): Light {
+  const master = { ...light, on: true, brightness: light.brightness || 100 }
+  if (choice === 'everything') return master
+  const { brightness } = light.devices[choice]
+  return change(master, [choice], () => ({ on: true, brightness: brightness || 100 }))
+}
+
+/** With everything chosen, devices that were switched off stay off. */
 export function withColour(light: Light, colour: Rgb): Light {
-  return change(light, reached(light), () => ({ look: { still: [colour] }, on: true }))
+  return change(lightUp(light, light.chosen), reached(light), () => ({ look: { still: [colour] } }))
 }
 
 export function withEffect(light: Light, kind: EffectKind, now: number): Light {
   const across = light.chosen === 'everything'
   const from = light.chosen === 'everything' ? 'mainboard' : light.chosen
   const effect = startEffect(kind, colours(light.devices[from].look))
-  return change(light, reached(light), () => ({ look: running(effect, now, across), on: true }))
+  return change(lightUp(light, light.chosen), reached(light), () => ({ look: running(effect, now, across) }))
 }
 
 /** Changes the settings of the effect; it goes on from where it is. */
@@ -126,11 +138,18 @@ export function withBrightness(light: Light, brightness: number): Light {
 }
 
 export function withOn(light: Light, choice: Choice, on: boolean): Light {
-  return change(light, choice === 'everything' ? DEVICES.map((d) => d.id) : [choice], () => ({ on }))
+  if (on) return { ...lightUp(light, choice), profile: null }
+  if (choice === 'everything') return { ...light, on, profile: null }
+  return change(light, [choice], () => ({ on }))
 }
 
-export const isOn = (light: Light, choice: Choice) =>
-  choice === 'everything' ? DEVICES.some((d) => light.devices[d.id].on) : light.devices[choice].on
+/** Brightness 0 is off too. */
+export function isOn(light: Light, choice: Choice) {
+  const master = light.on && light.brightness > 0
+  if (choice === 'everything') return master
+  const { on, brightness } = light.devices[choice]
+  return master && on && brightness > 0
+}
 
 export const shownBrightness = (light: Light) =>
   light.chosen === 'everything' ? light.brightness : light.devices[light.chosen].brightness

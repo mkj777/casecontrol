@@ -1,6 +1,6 @@
 import { type Rgb, same } from '../domain/colour'
 import { DEVICES, type DeviceId, ledCount } from '../domain/devices'
-import { type Effect, Play, places, room } from '../domain/effect'
+import { type Effect, Play, places } from '../domain/effect'
 import { colours, type Light, type Look, timeOf } from '../domain/light'
 
 export type Picture = Record<DeviceId, Rgb[]>
@@ -16,7 +16,7 @@ export class Show {
     return Object.fromEntries(
       DEVICES.map((device) => {
         const { look, on, brightness } = light.devices[device.id]
-        const level = on ? (brightness / 100) * (light.brightness / 100) : 0
+        const level = light.on && on ? (brightness / 100) * (light.brightness / 100) : 0
         const play = this.plays.get(device.id)
         const leds =
           play && !('still' in look)
@@ -33,7 +33,7 @@ export class Show {
   /** The brand as a lamp of its own with `count` LEDs: it shows what the mainboard shows, over its whole width. */
   sign(light: Light, count: number, now: number, moving: boolean): Rgb[] {
     const { look, on, brightness } = light.devices.mainboard
-    const level = on ? (brightness / 100) * (light.brightness / 100) : 0
+    const level = light.on && on ? (brightness / 100) * (light.brightness / 100) : 0
     if ('still' in look) return blend(look.still, count, level)
     if (this.signed?.look !== look)
       this.signed = { look, play: new Play(look.effect, places('sign', [{ kind: 'linear', leds: count }], [0, 1])) }
@@ -45,18 +45,13 @@ export class Show {
   private arrange(light: Light) {
     this.light = light
     this.plays.clear()
-    const lit = DEVICES.filter((d) => light.devices[d.id].on)
+    const lit = DEVICES.filter((d) => light.devices[d.id].on && light.devices[d.id].brightness > 0)
     for (const device of lit) {
       const { look } = light.devices[device.id]
       if ('still' in look) continue
       const together = look.across ? lit.filter((d) => isSame(light.devices[d.id].look, look)) : [device]
-      const all = together.reduce((n, d) => n + room(d.zones), 0)
-      let start = 0
-      for (const d of together) {
-        if (d.id === device.id) break
-        start += room(d.zones)
-      }
-      const part = [start / all, room(device.zones) / all] as const
+      // every device has the same share of the way, as in the app
+      const part = [together.indexOf(device) / together.length, 1 / together.length] as const
       this.plays.set(device.id, new Play(look.effect, places(device.id, device.zones, part)))
     }
   }

@@ -39,7 +39,10 @@ export function Header() {
             </a>
           ))}
         </nav>
-        <a href={DOWNLOAD} className="rounded-lg bg-text px-4 py-1.5 font-bold text-black hover:bg-white">
+        <a
+          href={DOWNLOAD}
+          className="rounded-lg bg-text px-4 py-1.5 font-bold text-black hover:bg-white focus-visible:outline-text!"
+        >
           Download
         </a>
       </div>

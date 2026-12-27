@@ -49,7 +49,11 @@ export function createLightStore(start = 'Evening', now: () => number = clock) {
       change(`colour ${light.chosen}`, domain.withColour(light, colour), dragging),
     setEffect: (kind: EffectKind) => change('', domain.withEffect(light, kind, now())),
     setSetting: (setting: Partial<Pick<Effect, 'speed' | 'colours'>>) =>
-      change(`setting ${light.chosen}`, domain.withSetting(light, setting, now()), 'speed' in setting),
+      change(
+        'speed' in setting ? `speed ${light.chosen}` : '',
+        domain.withSetting(light, setting, now()),
+        'speed' in setting,
+      ),
     setBrightness: (value: number) => change(`brightness ${light.chosen}`, domain.withBrightness(light, value), true),
     setOn: (choice: Choice, on: boolean) => change('', domain.withOn(light, choice, on)),
   }

@@ -9,7 +9,6 @@ export function Dock() {
   const [room, setRoom] = useState(true)
   const [time, setTime] = useState<Date | null>(null)
   const icon = useRef<HTMLButtonElement>(null)
-  const panel = useRef<HTMLElement>(null)
   const dock = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
@@ -32,10 +31,11 @@ export function Dock() {
   useEffect(() => {
     const stop = new AbortController()
     const { signal } = stop
-    panel.current?.addEventListener(
+    // on the whole dock: after opening it, the focus is still on the icon
+    dock.current?.addEventListener(
       'keydown',
       (e) => {
-        if (e.key !== 'Escape' || e.defaultPrevented) return
+        if (e.key !== 'Escape' || e.defaultPrevented || !open) return
         setWanted(false)
         icon.current?.focus()
       },
@@ -57,7 +57,7 @@ export function Dock() {
       { signal },
     )
     return () => stop.abort()
-  }, [wanted])
+  }, [wanted, open])
 
   return (
     <div
@@ -66,7 +66,7 @@ export function Dock() {
       className="pointer-events-none fixed inset-x-3 bottom-3 z-20 flex flex-col items-end gap-3 *:pointer-events-auto sm:left-auto sm:w-[372px]"
     >
       <div className="max-h-[calc(100svh-9.5rem)] w-full overflow-y-auto overscroll-contain rounded-xl shadow-2xl [scrollbar-width:thin] lg:max-h-[calc(100svh-5.5rem)]">
-        <Panel ref={panel} id="panel" />
+        <Panel id="panel" />
       </div>
       <button
         ref={icon}

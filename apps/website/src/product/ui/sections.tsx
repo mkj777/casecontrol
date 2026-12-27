@@ -13,7 +13,7 @@ function Download({ dark = true }: { dark?: boolean }) {
     <a
       href={DOWNLOAD}
       data-download=""
-      className={`inline-flex h-13 items-center gap-2.5 rounded-xl px-6 text-lg font-bold ${dark ? 'bg-text text-black hover:bg-white' : 'bg-ink text-white hover:bg-black'}`}
+      className={`inline-flex h-13 items-center gap-2.5 rounded-xl px-6 text-lg font-bold ${dark ? 'bg-text text-black hover:bg-white focus-visible:outline-text!' : 'bg-ink text-white hover:bg-black'}`}
     >
       <DownloadIcon />
       Download for Windows
@@ -190,7 +190,8 @@ export function Facts() {
       </ul>
       <ul className="mt-24 grid gap-x-12 gap-y-14 sm:grid-cols-2 lg:grid-cols-4">
         <Fact icon={<StillIcon />} title="Idle means idle">
-          While nothing moves, CaseControl uses no processor time. A wave over all five devices took 0.3% of one core.
+          While nothing moves, CaseControl uses no processor time. With sample devices and the panel closed, a wave over
+          all five took 0.3% of one core.
         </Fact>
         <Fact icon={<SmallIcon />} title="Small and quick">
           One native program without a browser inside. A click on the icon has the panel open in about 11 ms.
